@@ -97,9 +97,15 @@ def test_move_distance_requires_si_units(spec):
     assert speed["x-unit"] == "m/s"
     assert move["x-units"] == {"distance_m": "m", "speed_mps": "m/s"}
     assert distance["x-nonzero"] is True
-    assert distance["x-min-abs"] == 0.05
-    assert distance["minimum"] < 0 < distance["maximum"]
-    assert speed["minimum"] < speed["default"] < speed["maximum"]
+    # review on #85：没有一手依据的量程/缺省速度不得冻结；留给 #87 Runtime Guard。
+    for key in ("minimum", "maximum", "x-min-abs", "default"):
+        assert key not in distance, f"distance_m 不得声明没有一手依据的 {key}"
+    for key in ("maximum", "default"):
+        assert key not in speed, f"speed_mps 不得声明没有一手依据的 {key}"
+    assert speed["exclusiveMinimum"] == 0
+    assert "minimum" not in speed
+    # speed_mps 可省略；缺省值尚未定案，必须显式交给 #87，而不是让实现各自决定。
+    assert move["x-default-policy"] == {"speed_mps": "deferred_to_runtime_guard"}
     assert move["properties"]["action"]["enum"] == ["move_distance"]
 
 
@@ -112,6 +118,29 @@ def test_task_handle_is_only_a_reference(spec):
     task = spec["components"]["schemas"]["Task"]
     assert "episode" in task["properties"]
     assert "result" in task["properties"]
+
+
+def test_task_feedback_projects_lifecycle_not_result(spec):
+    """TaskFeedback 只报状态/进度；达成结论与证据等级只在 TaskResult。"""
+    feedback = spec["components"]["schemas"]["TaskFeedback"]
+    assert feedback["additionalProperties"] is False
+    assert set(feedback["required"]) == {"task_id", "state", "progress"}
+    for banned in ("goal_achieved", "evidence", "lifecycle", "result"):
+        assert banned not in feedback["properties"]
+    assert feedback["properties"]["state"]["$ref"].endswith("/TaskState")
+
+
+def test_action_episode_can_be_open_or_closed(spec):
+    """ActionEpisode 的 open 状态必须可表达；它不是 TaskResult 的别名。"""
+    episode = spec["components"]["schemas"]["ActionEpisode"]
+    assert episode["additionalProperties"] is False
+    assert {"episode_id", "task_id", "action", "started_at"} <= set(episode["required"])
+    assert "goal_achieved" not in episode["properties"]
+    assert episode["properties"]["finished_at"]["nullable"] is True
+    outcome = episode["properties"]["outcome"]
+    assert outcome["nullable"] is True
+    # null 必须显式在 enum 里：OAS 3.0 的 nullable 不会自动扩展 enum。
+    assert outcome["enum"] == ["completed", "failed", "cancelled", "interrupted", None]
 
 
 def test_task_result_separates_lifecycle_goal_and_evidence(spec):
@@ -130,17 +159,23 @@ def test_task_result_separates_lifecycle_goal_and_evidence(spec):
 
     policy = result["x-task-result-policy"]
     assert policy["invariants"] == [
-        "goal_achieved_true_requires_sensor_verified",
+        "non_null_goal_achieved_requires_sensor_verified",
         "non_completed_lifecycle_requires_goal_achieved_null",
         "board_reported_is_not_goal_achieved",
     ]
-    assert policy["goal_achieved_true_requires"]["evidence"] == "sensor_verified"
+    assert policy["goal_achieved_non_null_requires"]["evidence"] == "sensor_verified"
     assert policy["goal_achieved_must_be_null_for"] == ["failed", "cancelled", "interrupted"]
     assert policy["evidence_order"] == ["unknown", "board_reported", "sensor_verified"]
     assert policy["motion_done_implies"] == {
+        "applies_when_state_in": ["running"],
         "lifecycle": "completed",
         "goal_achieved": None,
         "evidence": "board_reported",
+    }
+    assert policy["terminal_arbitration"] == {
+        "rule": "first_terminal_wins",
+        "terminal_states": ["completed", "failed", "cancelled"],
+        "late_motion_done": "ignored",
     }
 
 
@@ -202,10 +237,12 @@ def test_task_submit_route_is_declared_but_unimplemented(spec):
     [
         ({"action": "move_distance", "distance": 0.3}, "distance_m"),
         ({"action": "move_distance"}, "distance_m"),
+        ({"action": "move_distance", "distance_m": "0.3"}, "distance_m"),
         ({"action": "move_distance", "distance_m": 0}, "distance_m"),
-        ({"action": "move_distance", "distance_m": 0.01}, "distance_m"),
-        ({"action": "move_distance", "distance_m": 1.0}, "distance_m"),
-        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.5}, "speed_mps"),
+        ({"action": "move_distance", "distance_m": float("inf")}, "distance_m"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0}, "speed_mps"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": -0.15}, "speed_mps"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": float("inf")}, "speed_mps"),
         ({"action": "robot_move", "distance_m": 0.3}, "action"),
         ({"action": "move_distance", "distance_m": 0.3, "extra": 1}, "extra"),
     ],
@@ -223,6 +260,13 @@ def test_task_submit_valid_request_does_not_fabricate_task_id():
         _h_task_submit(_ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15}))
     assert excinfo.value.code is ErrorCode.UNAVAILABLE
     assert "task_id" not in excinfo.value.to_public()["error"]
+
+
+def test_task_submit_leaves_safety_envelope_to_runtime_guard():
+    """量程未被契约冻结：远处/快速参数不在本轮以「越界」拒绝，由 #87 判定。"""
+    with pytest.raises(RobotdError) as excinfo:
+        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5}))
+    assert excinfo.value.code is ErrorCode.UNAVAILABLE
 
 
 def test_no_codex_device_primitives_or_robot_move(tools, spec):

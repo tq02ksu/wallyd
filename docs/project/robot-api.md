@@ -50,13 +50,21 @@ Complete architecture and ADR-0014/0016/0019 live in
 
 The machine-readable `submitTask` contract is `POST /v1/tasks` (`task_submit`). It
 accepts only SI-named fields: `distance_m` (metres) and optional `speed_mps`
-(metres/second); the unitless `distance` field is rejected. HTTP 200 returns a
+(metres/second); the unitless `distance` field is rejected. The contract fixes
+units and direction only: distance magnitude bounds, the speed ceiling, and the
+default speed are left to the #87 Runtime Guard rather than frozen without a
+first-hand source. HTTP 200 returns a
 `TaskHandle` containing only `task_id`; it means accepted, not started and not
 at the goal. `Task.episode` projects the ActionEpisode and `Task.result` carries
-`TaskResult {lifecycle, goal_achieved, evidence}`. `TaskResult` policy
-(`x-task-result-policy`) requires `sensor_verified` evidence before
-`goal_achieved` may be `true`; a `motion.done` board report yields
-`{lifecycle: completed, goal_achieved: null, evidence: board_reported}`.
+`TaskResult {lifecycle, goal_achieved, evidence}`. The episode is visible from
+the moment the action starts (`finished_at` / `outcome` stay null while it is
+open), so progress events can be tied to the same `episode_id`; only `result`
+is terminal-only. `TaskResult` policy
+(`x-task-result-policy`) requires `sensor_verified` evidence for any non-null
+`goal_achieved` (both `true` and `false`); a `motion.done` board report yields
+`{lifecycle: completed, goal_achieved: null, evidence: board_reported}` only
+while the task is still running. Terminal states win: a late `motion.done` or
+`motion.aborted` never rewrites a cancelled, failed, or completed task.
 `contracts/events.json.stop_confirmation` defines stop confirmation: serial write
 success is at most `requested`, and a stop without a request id can never become
 `confirmed`. The `task_submit` route is contract-first and returns

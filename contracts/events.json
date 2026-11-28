@@ -63,7 +63,7 @@
         "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；终态不因此自动推出 goal_achieved。"},
         "capability": {"type": "string", "required": true}
       },
-      "notes": "只表示任务生命周期完成；不表示物理到位或目标达成。达成结论只在 TaskResult 里，且需要 sensor_verified 证据。"
+      "notes": "只表示任务生命周期完成；不表示物理到位或目标达成。达成结论只在 TaskResult 里；goal_achieved 非 null（true 或 false）都需要 sensor_verified 证据。"
     },
     {
       "type": "task.failed",
@@ -173,7 +173,7 @@
           "notes": "板侧回报的步数（open-loop 事实）；不能换算成「已到位」。"
         }
       },
-      "notes": "动作结束事实，不是成功证明。**不得携带 goal_achieved**：TaskResult 从本事件最多得到 {lifecycle: completed, goal_achieved: null, evidence: board_reported}；只有可观测传感器证据才能把 goal_achieved 评为 true。GH-86 接入 Task Executive 后移除 no_state 并加 _reduce 分支。"
+      "notes": "动作结束事实，不是成功证明。**不得携带 goal_achieved**：TaskResult 从本事件最多得到 {lifecycle: completed, goal_achieved: null, evidence: board_reported}；只有可观测传感器证据才能给出非 null 的 goal_achieved。只在该任务仍为 running 时收尾；terminal arbitration wins——任务已 cancelled/failed/completed 时晚到的 motion.done 必须被忽略，不得改写终态。GH-86 接入 Task Executive 后移除 no_state 并加 _reduce 分支。"
     },
     {
       "type": "motion.aborted",
@@ -196,7 +196,7 @@
           "notes": "board_reported = 板侧报告中止；unknown = 没有可匹配的板侧事实（例如断链），不得升级成完成或达成。"
         }
       },
-      "notes": "动作被中止。它收尾 ActionEpisode，但**不证明物理已停稳**（停止证明见 safety.stop_requested 的 state）。同样不得携带 goal_achieved；GH-86 接入后移除 no_state。"
+      "notes": "动作被中止。它收尾 ActionEpisode，但**不证明物理已停稳**（停止证明见 safety.stop_requested 的 state）。同样不得携带 goal_achieved；任务已处于终态时不得改写终态。GH-86 接入后移除 no_state。"
     },
     {
       "type": "safety.stopped",
@@ -609,7 +609,7 @@
     "登记表与 openapi.yaml 的 components.schemas 共用 envelope：WsEvent。两份文件的 version 必须一致。",
     "新增事件时必须同时改本文件与 docs/spec/robotd-interface-contract.md §6.2 的类别表。",
     "每条事件必须二选一：在 robotd/src/robotd/core/kernel.py 的 _reduce 有显式分支（改状态），或标 no_state: true（合法但只记日志）。robotd/tests/contract/test_event_registry.py 双向校验；未登记的事件名在分配序号前即被拒绝。",
-    "GH-85：motion.done / motion.aborted 现在标 no_state（契约先行，Task Executive 在 #86 接入后移除并加 _reduce 分支）。事件只表达动作回合事实；**任何事件都不携带 goal_achieved**，达成结论只在 TaskResult 里，且需要 sensor_verified 证据。",
+    "GH-85：motion.done / motion.aborted 现在标 no_state（契约先行，Task Executive 在 #86 接入后移除并加 _reduce 分支）。事件只表达动作回合事实；**任何事件都不携带 goal_achieved**，达成结论只在 TaskResult 里，且非 null 的 goal_achieved 需要 sensor_verified 证据。终态不可回转：任务已终结后晚到的 motion.* 不得改写终态（见 TaskResult.x-task-result-policy.terminal_arbitration）。",
     "GH-85：stop_confirmation 是停止确认语义的唯一机器可读来源；无 id 的串口 stop 写成功不得升级为 confirmed。"
   ]
 }

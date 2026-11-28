@@ -40,9 +40,20 @@ const taskProjection = (result) => ({
   cancelable: false,
   result,
 });
+const runningTask = (extra = {}) => ({
+  task_id: 't-1',
+  capability: 'task_submit',
+  state: 'running',
+  progress: 0.4,
+  started_at: 1_700_000_000_000,
+  cancelable: true,
+  exclusivity: 'motion',
+  ...extra,
+});
 const taskResponse = (body) => api.validateResponse(body, 'task_get', 200);
 
-// 契约为 JSON Schema 3.0 表达不了的约束（x-nonzero / x-min-abs）提供可执行解释。
+// 契约为 JSON Schema 3.0 表达不了的约束提供可执行解释（当前是 x-nonzero；
+// 若将来声明 x-min-abs 也在这里执行）。
 function distanceProblems(body) {
   const schema = spec.components.schemas.MoveDistanceRequest;
   const distance = body?.distance_m;
@@ -61,9 +72,9 @@ function resultPolicyProblems(result) {
   const policy = spec.components.schemas.TaskResult['x-task-result-policy'];
   const problems = [];
   for (const invariant of policy.invariants) {
-    if (invariant === 'goal_achieved_true_requires_sensor_verified') {
-      if (result.goal_achieved === true && result.evidence !== policy.goal_achieved_true_requires.evidence) {
-        problems.push('goal_achieved=true 但没有 sensor_verified 证据');
+    if (invariant === 'non_null_goal_achieved_requires_sensor_verified') {
+      if (result.goal_achieved !== null && result.evidence !== policy.goal_achieved_non_null_requires.evidence) {
+        problems.push('goal_achieved 非 null 但没有 sensor_verified 证据');
       }
     } else if (invariant === 'non_completed_lifecycle_requires_goal_achieved_null') {
       if (policy.goal_achieved_must_be_null_for.includes(result.lifecycle) && result.goal_achieved !== null) {
@@ -104,6 +115,33 @@ function payloadProblems(payloadSpec, payload) {
   return problems;
 }
 
+// TaskFeedback 没有独立路由（它是 task.* 事件与查询快照共用的最小投影），
+// openapi-backend 只能按 operation 校验响应；这里按契约 schema 自己的
+// required / additionalProperties / enum 做实例检查，不另抄一份字段表。
+function feedbackProblems(payload) {
+  const schema = spec.components.schemas.TaskFeedback;
+  const states = spec.components.schemas.TaskState.enum;
+  const problems = [];
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(payload)) {
+      if (!(key in (schema.properties ?? {}))) problems.push(`未声明字段 ${key}`);
+    }
+  }
+  for (const field of schema.required ?? []) {
+    if (!(field in payload)) problems.push(`${field} 必填但缺失`);
+  }
+  if (payload.state !== undefined && !states.includes(payload.state)) {
+    problems.push(`state=${String(payload.state)} 不是 TaskState`);
+  }
+  if (
+    payload.progress !== undefined &&
+    (typeof payload.progress !== 'number' || payload.progress < 0 || payload.progress > 1)
+  ) {
+    problems.push('progress 必须在 0..1');
+  }
+  return problems;
+}
+
 const eventOf = (type) => events.events.find((e) => e.type === type);
 
 console.log('— submitTask(move_distance) 请求');
@@ -111,7 +149,7 @@ check('distance_m=0.3, speed_mps=0.15 受理', () => {
   const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: 0.15 });
   if (!r.valid) throw new Error(JSON.stringify(r.errors));
 });
-check('省略 speed_mps 时用默认值，请求合法', () => {
+check('省略 speed_mps 合法（本轮不注入默认值，由 #87 决定）', () => {
   const r = submitBody({ action: 'move_distance', distance_m: 0.3 });
   if (!r.valid) throw new Error(JSON.stringify(r.errors));
 });
@@ -131,22 +169,37 @@ check('直接 robot_move 形态被拒（不是 action 枚举值）', () => {
   const r = submitBody({ action: 'robot_move', distance_m: 0.3 });
   if (r.valid) throw new Error('robot_move accepted');
 });
-check('speed_mps 超上限被拒', () => {
-  const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: 0.5 });
-  if (r.valid) throw new Error('overspeed accepted');
+check('量程与默认速度未冻结（留给 #87 Runtime Guard）', () => {
+  const move = spec.components.schemas.MoveDistanceRequest;
+  const d = move.properties.distance_m;
+  for (const key of ['minimum', 'maximum', 'x-min-abs', 'default']) {
+    if (key in d) throw new Error(`distance_m 声明了没有一手依据的 ${key}`);
+  }
+  const s = move.properties.speed_mps;
+  for (const key of ['maximum', 'default']) {
+    if (key in s) throw new Error(`speed_mps 声明了没有一手依据的 ${key}`);
+  }
+  if (!(s.exclusiveMinimum === 0 && !('minimum' in s))) {
+    throw new Error('speed_mps 必须声明速度大小 > 0');
+  }
+  if (move['x-default-policy']?.speed_mps !== 'deferred_to_runtime_guard') {
+    throw new Error('省略 speed_mps 时的缺省策略没有声明为交给 #87');
+  }
 });
-check('distance_m 越界被拒', () => {
+check('schema 层不发明量程：distance_m=1.0 不被拒（包线由 #87 判）', () => {
   const r = submitBody({ action: 'move_distance', distance_m: 1.0 });
-  if (r.valid) throw new Error('out-of-range distance accepted');
+  if (!r.valid) throw new Error('schema invented an unproven distance bound');
 });
 check('distance_m=0 被 x-nonzero 拒', () => {
   if (distanceProblems({ distance_m: 0 }).length === 0) throw new Error('zero distance accepted');
 });
-check('|distance_m| < 0.05 被 x-min-abs 拒', () => {
-  if (distanceProblems({ distance_m: 0.01 }).length === 0) throw new Error('too-small distance accepted');
+check('speed_mps=0 被拒', () => {
+  const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: 0 });
+  if (r.valid) throw new Error('zero speed accepted');
 });
-check('|distance_m| = 0.05 合法', () => {
-  if (distanceProblems({ distance_m: 0.05 }).length !== 0) throw new Error('min magnitude rejected');
+check('负 speed_mps 被拒（方向由 distance_m 符号决定）', () => {
+  const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: -0.15 });
+  if (r.valid) throw new Error('negative speed accepted');
 });
 
 console.log('— TaskHandle 只是引用');
@@ -177,6 +230,72 @@ check('现有查询投影（无 episode/result）仍然合法', () => {
   const r = taskResponse(base);
   if (!r.valid) throw new Error(JSON.stringify(r.errors));
 });
+check('运行中的任务可暴露打开的 ActionEpisode', () => {
+  const episode = {
+    episode_id: 'ep-1',
+    task_id: 't-1',
+    action: 'move_distance',
+    started_at: 1_700_000_000_000,
+    finished_at: null,
+    outcome: null,
+  };
+  const r = taskResponse(runningTask({ episode }));
+  if (!r.valid) throw new Error(JSON.stringify(r.errors));
+});
+check('终态任务可带已结束的 ActionEpisode', () => {
+  const episode = {
+    episode_id: 'ep-1',
+    task_id: 't-1',
+    action: 'move_distance',
+    started_at: 1_700_000_000_000,
+    finished_at: 1_700_000_001_000,
+    outcome: 'completed',
+  };
+  const withEpisode = taskResponse({
+    ...taskProjection({ lifecycle: 'completed', goal_achieved: null, evidence: 'board_reported' }),
+    episode,
+  });
+  if (!withEpisode.valid) throw new Error(JSON.stringify(withEpisode.errors));
+});
+check('ActionEpisode.outcome 只能是终态枚举（不能写 running）', () => {
+  const r = taskResponse(
+    runningTask({
+      episode: {
+        episode_id: 'ep-1',
+        task_id: 't-1',
+        action: 'move_distance',
+        started_at: 1_700_000_000_000,
+        finished_at: null,
+        outcome: 'running',
+      },
+    }),
+  );
+  if (r.valid) throw new Error('non-terminal outcome accepted in ActionEpisode');
+});
+check('ActionEpisode 夹带 goal_achieved 被拒', () => {
+  const r = taskResponse(
+    runningTask({
+      episode: {
+        episode_id: 'ep-1',
+        task_id: 't-1',
+        action: 'move_distance',
+        started_at: 1_700_000_000_000,
+        finished_at: null,
+        outcome: null,
+        goal_achieved: true,
+      },
+    }),
+  );
+  if (r.valid) throw new Error('goal_achieved leaked into ActionEpisode');
+});
+check('ActionEpisode 缺 task_id 被拒', () => {
+  const r = taskResponse(
+    runningTask({
+      episode: { episode_id: 'ep-1', action: 'move_distance', started_at: 1_700_000_000_000 },
+    }),
+  );
+  if (r.valid) throw new Error('episode without task_id accepted');
+});
 check('开环完成：completed + null + board_reported 合法', () => {
   const r = taskResponse(taskProjection({ lifecycle: 'completed', goal_achieved: null, evidence: 'board_reported' }));
   if (!r.valid) throw new Error(JSON.stringify(r.errors));
@@ -199,6 +318,21 @@ check('failed 却写 goal_achieved=false 被策略拒', () => {
   const result = { lifecycle: 'failed', goal_achieved: false, evidence: 'sensor_verified' };
   if (resultPolicyProblems(result).length === 0) throw new Error('non-null goal on failed accepted');
 });
+check('有证据证明未达成：completed + false + sensor_verified 合法', () => {
+  const result = { lifecycle: 'completed', goal_achieved: false, evidence: 'sensor_verified' };
+  const r = taskResponse(taskProjection(result));
+  if (!r.valid) throw new Error(JSON.stringify(r.errors));
+  const problems = resultPolicyProblems(result);
+  if (problems.length) throw new Error(problems.join('; '));
+});
+check('completed + false + board_reported 被拒（false 必须是有证据的否定）', () => {
+  const result = { lifecycle: 'completed', goal_achieved: false, evidence: 'board_reported' };
+  if (resultPolicyProblems(result).length === 0) throw new Error('unsupported false verdict accepted');
+});
+check('completed + false + unknown 被拒（unknown 只能是 null）', () => {
+  const result = { lifecycle: 'completed', goal_achieved: false, evidence: 'unknown' };
+  if (resultPolicyProblems(result).length === 0) throw new Error('unknown evidence carried a verdict');
+});
 check('错误状态 paused 被拒（不是合法 lifecycle）', () => {
   const r = taskResponse(taskProjection({ lifecycle: 'paused', goal_achieved: null, evidence: 'unknown' }));
   if (r.valid) throw new Error('paused accepted as TaskResult.lifecycle');
@@ -210,6 +344,28 @@ check('goal_achieved 字符串被拒', () => {
 check('evidence 拼写错误被拒', () => {
   const r = taskResponse(taskProjection({ lifecycle: 'completed', goal_achieved: null, evidence: 'board-reported' }));
   if (r.valid) throw new Error('unknown evidence accepted');
+});
+
+console.log('— TaskFeedback：只是生命周期/进度投影');
+check('合法 TaskFeedback（可带 episode_id）', () => {
+  const problems = feedbackProblems({ task_id: 't-1', episode_id: 'ep-1', state: 'running', progress: 0.4 });
+  if (problems.length) throw new Error(problems.join('; '));
+});
+check('TaskFeedback 夹带 goal_achieved 被拒', () => {
+  const problems = feedbackProblems({ task_id: 't-1', state: 'completed', progress: 1, goal_achieved: true });
+  if (problems.length === 0) throw new Error('goal_achieved accepted in TaskFeedback');
+});
+check('TaskFeedback 夹带 evidence 被拒', () => {
+  const problems = feedbackProblems({ task_id: 't-1', state: 'completed', progress: 1, evidence: 'board_reported' });
+  if (problems.length === 0) throw new Error('evidence accepted in TaskFeedback');
+});
+check('TaskFeedback.state 只接受 TaskState（interrupted 不是状态）', () => {
+  const problems = feedbackProblems({ task_id: 't-1', state: 'interrupted', progress: 0 });
+  if (problems.length === 0) throw new Error('TaskResult.lifecycle accepted as TaskFeedback.state');
+});
+check('TaskFeedback.progress 越界被拒', () => {
+  const problems = feedbackProblems({ task_id: 't-1', state: 'running', progress: 1.5 });
+  if (problems.length === 0) throw new Error('out-of-range progress accepted');
 });
 
 console.log('— motion.done / motion.aborted');
@@ -236,11 +392,68 @@ check('motion.done 缺 episode_id 被拒', () => {
 check('motion.done 按策略最多得到 goal_achieved=null', () => {
   const policy = spec.components.schemas.TaskResult['x-task-result-policy'].motion_done_implies;
   if (policy.goal_achieved !== null) throw new Error('motion.done policy implies a goal verdict');
+  if (JSON.stringify(policy.applies_when_state_in) !== JSON.stringify(['running'])) {
+    throw new Error('motion.done may close a task that is not running');
+  }
   const derived = { lifecycle: policy.lifecycle, goal_achieved: policy.goal_achieved, evidence: policy.evidence };
   if (resultPolicyProblems(derived).length) throw new Error('derived result violates policy');
   if (resultPolicyProblems({ ...derived, goal_achieved: true }).length === 0) {
     throw new Error('policy allows fabricating goal_achieved after motion.done');
   }
+});
+
+// 用契约里声明的策略模拟 #86 的事件归并：终态优先，只收尾 running 的任务。
+// 这里不实现 Task Executive，只证明策略字段足以推导出「晚到事件不改写终态」。
+function reduceMotionDone(task) {
+  const policy = spec.components.schemas.TaskResult['x-task-result-policy'];
+  if (policy.terminal_arbitration.terminal_states.includes(task.state)) return task;
+  if (!policy.motion_done_implies.applies_when_state_in.includes(task.state)) return task;
+  return {
+    ...task,
+    state: 'completed',
+    result: {
+      lifecycle: policy.motion_done_implies.lifecycle,
+      goal_achieved: policy.motion_done_implies.goal_achieved,
+      evidence: policy.motion_done_implies.evidence,
+    },
+  };
+}
+check('running 任务收到 motion.done → completed / null / board_reported', () => {
+  const next = reduceMotionDone({ task_id: 't-1', state: 'running' });
+  if (next.state !== 'completed') throw new Error(`state ${next.state}`);
+  if (next.result.goal_achieved !== null) throw new Error('motion.done produced a goal verdict');
+  if (next.result.evidence !== 'board_reported') throw new Error('motion.done evidence is not board_reported');
+});
+check('cancelled 任务晚到 motion.done 不改写终态', () => {
+  const terminal = { task_id: 't-1', state: 'cancelled', result: { lifecycle: 'cancelled', goal_achieved: null, evidence: 'unknown' } };
+  const next = reduceMotionDone(terminal);
+  if (next.state !== 'cancelled' || next.result.lifecycle !== 'cancelled') {
+    throw new Error('late motion.done overwrote a cancelled task');
+  }
+});
+check('failed 任务晚到 motion.done 不改写终态', () => {
+  const terminal = { task_id: 't-1', state: 'failed', result: { lifecycle: 'failed', goal_achieved: null, evidence: 'unknown' } };
+  const next = reduceMotionDone(terminal);
+  if (next.state !== 'failed' || next.result.lifecycle !== 'failed') {
+    throw new Error('late motion.done overwrote a failed task');
+  }
+});
+check('completed 任务晚到 motion.done 不改写已有结果', () => {
+  const terminal = { task_id: 't-1', state: 'completed', result: { lifecycle: 'completed', goal_achieved: true, evidence: 'sensor_verified' } };
+  const next = reduceMotionDone(terminal);
+  if (next.result.goal_achieved !== true) throw new Error('late motion.done overwrote a sensor-verified result');
+});
+check('paused 任务不被 motion.done 改成 completed', () => {
+  const next = reduceMotionDone({ task_id: 't-1', state: 'paused' });
+  if (next.state !== 'paused') throw new Error('motion.done closed a paused task');
+});
+check('契约声明 terminal arbitration wins', () => {
+  const policy = spec.components.schemas.TaskResult['x-task-result-policy'].terminal_arbitration;
+  if (policy.rule !== 'first_terminal_wins') throw new Error('terminal arbitration rule missing');
+  if (JSON.stringify(policy.terminal_states) !== JSON.stringify(['completed', 'failed', 'cancelled'])) {
+    throw new Error('terminal state set drifted');
+  }
+  if (policy.late_motion_done !== 'ignored') throw new Error('late motion.done is not ignored');
 });
 check('合法 motion.aborted', () => {
   const problems = payloadProblems(abortedSpec, {

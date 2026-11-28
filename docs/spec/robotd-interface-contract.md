@@ -224,7 +224,7 @@ accepted → running → completed | failed | cancelled
 | 类别 | 事件示例 | 最低必要信息 |
 | --- | --- | --- |
 | 任务 | `task.started`, `task.progress`, `task.paused`, `task.resumed`, `task.pause_expired`, `task.completed`, `task.failed`, `task.cancelled` | `task_id`、能力名、进度或终态/错误；`episode_id` 关联 ActionEpisode（实现后必带）；暂停带 `pause_expires_at`，恢复带 `paused_ms`。**任何 `task.*` 事件都不携带 `goal_achieved`** |
-| 运动/安全 | `motion.plan`, `motion.done`, `motion.aborted`, `safety.stopped`, `safety.stop_requested`, `safety.slowdown` | 计划摘要、动作回合结束/中止、停止动作、结构化停止原因与确认状态；`motion.done` 只表达动作结束或 `board_reported`，不推出 `goal_achieved=true`；`slowdown` 仅在减速状态变化时发；不宣称实际到位 |
+| 运动/安全 | `motion.plan`, `motion.done`, `motion.aborted`, `safety.stopped`, `safety.stop_requested`, `safety.slowdown` | 计划摘要、动作回合结束/中止、停止动作、结构化停止原因与确认状态；`motion.done` 只表达动作结束或 `board_reported`，不推出 `goal_achieved=true`；终态优先后晚到的 `motion.*` 不改写已终结任务；`slowdown` 仅在减速状态变化时发；不宣称实际到位 |
 | 设备 | `device.ready`, `device.lost`, `device.recovered`, `device.reset`, `device.changed` | 设备名、变化/原因、可确认的固件信息 |
 | 状态 | `state.rejected` | 被拒事件的 `type`、`payload_keys` 与 `reason`；不含 payload 原文 |
 | 视觉 | `vision.*`, `camera.*`, `people.*`, `person.*` | 观测、有效性与时间信息；人物观测面是 `person.appeared/moved/lost`（`track_id` 只标识 track，不是身份；`person.moved` ≤5Hz/track，上限写在 agentd 事件契约里）；不得把模型原始格式直接作为稳定能力契约 |

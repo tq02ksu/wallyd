@@ -733,7 +733,7 @@
             }
           },
           "400": {
-            "description": "参数不合法（缺单位、越界、未知 action/字段）",
+            "description": "参数不合法（缺单位、零/负速度、未知 action/字段；量程包线由 Runtime Guard 判定）",
             "content": {
               "application/json": {
                 "schema": {
@@ -1902,7 +1902,7 @@
       "MoveDistanceRequest": {
         "type": "object",
         "additionalProperties": false,
-        "description": "直线位移动作。`distance_m` 为相对当前朝向的位移（正=前进，负=后退），\n不是板侧步数。板侧单位换算由 Device Adapter 负责（#89）。\n范围取文档化的台面手动驾驶步长：|distance_m| ∈ [0.05, 0.3] 米且不等于 0；\nJSON Schema 3.0 无法表达「区间内非零」，所以额外用 `x-nonzero` /\n`x-min-abs` 声明，由契约测试与 Runtime Guard（#87）执行。\n",
+        "description": "直线位移动作。`distance_m` 为相对当前朝向的位移（正=前进，负=后退），\n不是板侧步数。板侧单位换算由 Device Adapter 负责（#89）。\n\n本轮只冻结**单位与方向**，不冻结量程或默认速度：\n\n- `distance_m`：米（SI），有符号（正=前进，负=后退），不得为 0。\n  JSON Schema 3.0 无法表达「非零」，所以用 `x-nonzero` 声明，由契约测试\n  与 Runtime Guard（#87）执行。\n- `speed_mps`：米/秒（SI），是速度大小，必须 > 0；方向由 `distance_m`\n  的符号决定，不从速度符号推导。\n\n`|distance_m|` 的上下限、`speed_mps` 的上限与缺省速度**没有一手依据时不得\n写入机器可读契约**：这些安全包线由 #87 Runtime Guard 决定，本轮不发明。\n",
         "required": [
           "action",
           "distance_m"
@@ -1917,31 +1917,29 @@
           "distance_m": {
             "type": "number",
             "format": "double",
-            "minimum": -0.3,
-            "maximum": 0.3,
             "x-unit": "m",
             "x-nonzero": true,
-            "x-min-abs": 0.05,
-            "description": "位移，米（SI）。不允许无单位字段。"
+            "description": "位移，米（SI）；正=前进，负=后退，不得为 0。不允许无单位字段。\n量程上限留给 #87，不在本轮冻结。\n"
           },
           "speed_mps": {
             "type": "number",
             "format": "double",
-            "minimum": 0.05,
-            "maximum": 0.4,
-            "default": 0.15,
+            "exclusiveMinimum": 0,
             "x-unit": "m/s",
-            "description": "速度，米/秒（SI）；上限是安全边界，实现不得自行放宽。"
+            "description": "速度大小，米/秒（SI），必须 > 0；方向由 `distance_m` 的符号决定。\n本轮不设上限、不提供默认值：两者由 #87 Runtime Guard 决定。\n"
           }
         },
         "x-units": {
           "distance_m": "m",
           "speed_mps": "m/s"
+        },
+        "x-default-policy": {
+          "speed_mps": "deferred_to_runtime_guard"
         }
       },
       "Task": {
         "type": "object",
-        "description": "任务生命周期：`accepted → running → completed | failed | cancelled`，\n以及 `running → paused → running | cancelled | failed`。\n`paused` **不是终态**：任务不终结、`finished_at` 仍为 null，只是运动速度归零；\n`pause`/`resume` 只对运动任务有效，恢复时不需要重新签发审批凭据\n（没有改变任何被确认过的参数）。\n终态不可再转移；任务仅在当前进程生命周期内可查询（不持久化）。\n本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/\n`progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。\n`episode` 与 `result` 非终态时省略；`goal_achieved`/`evidence` 只出现在 `result` 里。\n",
+        "description": "任务生命周期：`accepted → running → completed | failed | cancelled`，\n以及 `running → paused → running | cancelled | failed`。\n`paused` **不是终态**：任务不终结、`finished_at` 仍为 null，只是运动速度归零；\n`pause`/`resume` 只对运动任务有效，恢复时不需要重新签发审批凭据\n（没有改变任何被确认过的参数）。\n终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，\n晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。\n任务仅在当前进程生命周期内可查询（不持久化）。\n本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/\n`progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。\n`episode` 在动作回合开始后就出现（回合未结束时 `finished_at`/`outcome` 为 null），\n不是只在终态才可见；`result` 只在终态出现；`goal_achieved`/`evidence` 只在\n`result` 里。这样运行中的任务也能把 `task.progress` 关联到同一个 ActionEpisode。\n",
         "required": [
           "task_id",
           "capability",
@@ -2106,9 +2104,10 @@
               "completed",
               "failed",
               "cancelled",
-              "interrupted"
+              "interrupted",
+              null
             ],
-            "description": "回合结局；未结束为 null。它不携带 `goal_achieved`。"
+            "description": "回合结局；未结束为 null（null 显式列在 enum 里）。它不携带 `goal_achieved`。"
           },
           "reason": {
             "type": "string",
@@ -2119,7 +2118,7 @@
       "TaskResult": {
         "type": "object",
         "additionalProperties": false,
-        "description": "终态结果，只在任务终态出现在 `Task.result`。三个概念分开记账：\n\n- `lifecycle`：任务生命周期怎么结束；\n- `goal_achieved`：目标是否**真的**达成；未知必须是 null，不是 false；\n- `evidence`：支撑结论的证据等级。\n\n开环移动收到 `motion.done` 只能得到\n`{lifecycle: completed, goal_achieved: null, evidence: board_reported}`；\n`goal_achieved: true` 只能配 `evidence: sensor_verified`。\n策略是机器可读的 `x-task-result-policy`，由契约测试逐条执行。\n",
+        "description": "终态结果，只在任务终态出现在 `Task.result`。三个概念分开记账：\n\n- `lifecycle`：任务生命周期怎么结束；\n- `goal_achieved`：目标是否**真的**达成；未知必须是 null，不是 false；\n- `evidence`：支撑结论的证据等级。\n\n开环移动收到 `motion.done` 只能得到\n`{lifecycle: completed, goal_achieved: null, evidence: board_reported}`；\n`goal_achieved` **非 null（true 或 false）都只能配 `evidence: sensor_verified`**：\n`false` 必须是有证据证明未达成，`unknown`/`board_reported` 时只能是 null。\n`motion.done` 只收尾仍为 `running` 的任务；终态优先后，晚到事件不得改写\n已终结任务（terminal arbitration wins）。\n策略是机器可读的 `x-task-result-policy`，由契约测试逐条执行。\n",
         "required": [
           "lifecycle",
           "goal_achieved",
@@ -2155,11 +2154,11 @@
         },
         "x-task-result-policy": {
           "invariants": [
-            "goal_achieved_true_requires_sensor_verified",
+            "non_null_goal_achieved_requires_sensor_verified",
             "non_completed_lifecycle_requires_goal_achieved_null",
             "board_reported_is_not_goal_achieved"
           ],
-          "goal_achieved_true_requires": {
+          "goal_achieved_non_null_requires": {
             "evidence": "sensor_verified"
           },
           "goal_achieved_must_be_null_for": [
@@ -2173,9 +2172,21 @@
             "sensor_verified"
           ],
           "motion_done_implies": {
+            "applies_when_state_in": [
+              "running"
+            ],
             "lifecycle": "completed",
             "goal_achieved": null,
             "evidence": "board_reported"
+          },
+          "terminal_arbitration": {
+            "rule": "first_terminal_wins",
+            "terminal_states": [
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "late_motion_done": "ignored"
           },
           "terminal_state_to_lifecycle": {
             "completed": "completed",

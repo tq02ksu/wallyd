@@ -817,9 +817,17 @@ export interface components {
         /**
          * @description 直线位移动作。`distance_m` 为相对当前朝向的位移（正=前进，负=后退），
          *     不是板侧步数。板侧单位换算由 Device Adapter 负责（#89）。
-         *     范围取文档化的台面手动驾驶步长：|distance_m| ∈ [0.05, 0.3] 米且不等于 0；
-         *     JSON Schema 3.0 无法表达「区间内非零」，所以额外用 `x-nonzero` /
-         *     `x-min-abs` 声明，由契约测试与 Runtime Guard（#87）执行。
+         *
+         *     本轮只冻结**单位与方向**，不冻结量程或默认速度：
+         *
+         *     - `distance_m`：米（SI），有符号（正=前进，负=后退），不得为 0。
+         *       JSON Schema 3.0 无法表达「非零」，所以用 `x-nonzero` 声明，由契约测试
+         *       与 Runtime Guard（#87）执行。
+         *     - `speed_mps`：米/秒（SI），是速度大小，必须 > 0；方向由 `distance_m`
+         *       的符号决定，不从速度符号推导。
+         *
+         *     `|distance_m|` 的上下限、`speed_mps` 的上限与缺省速度**没有一手依据时不得
+         *     写入机器可读契约**：这些安全包线由 #87 Runtime Guard 决定，本轮不发明。
          */
         MoveDistanceRequest: {
             /**
@@ -829,13 +837,14 @@ export interface components {
             action: "move_distance";
             /**
              * Format: double
-             * @description 位移，米（SI）。不允许无单位字段。
+             * @description 位移，米（SI）；正=前进，负=后退，不得为 0。不允许无单位字段。
+             *     量程上限留给 #87，不在本轮冻结。
              */
             distance_m: number;
             /**
              * Format: double
-             * @description 速度，米/秒（SI）；上限是安全边界，实现不得自行放宽。
-             * @default 0.15
+             * @description 速度大小，米/秒（SI），必须 > 0；方向由 `distance_m` 的符号决定。
+             *     本轮不设上限、不提供默认值：两者由 #87 Runtime Guard 决定。
              */
             speed_mps?: number;
         };
@@ -845,10 +854,14 @@ export interface components {
          *     `paused` **不是终态**：任务不终结、`finished_at` 仍为 null，只是运动速度归零；
          *     `pause`/`resume` 只对运动任务有效，恢复时不需要重新签发审批凭据
          *     （没有改变任何被确认过的参数）。
-         *     终态不可再转移；任务仅在当前进程生命周期内可查询（不持久化）。
+         *     终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，
+         *     晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。
+         *     任务仅在当前进程生命周期内可查询（不持久化）。
          *     本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/
          *     `progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。
-         *     `episode` 与 `result` 非终态时省略；`goal_achieved`/`evidence` 只出现在 `result` 里。
+         *     `episode` 在动作回合开始后就出现（回合未结束时 `finished_at`/`outcome` 为 null），
+         *     不是只在终态才可见；`result` 只在终态出现；`goal_achieved`/`evidence` 只在
+         *     `result` 里。这样运行中的任务也能把 `task.progress` 关联到同一个 ActionEpisode。
          */
         Task: {
             task_id: string;
@@ -925,7 +938,7 @@ export interface components {
             /** @description 回合结束时间，Unix epoch 毫秒；未结束为 null。 */
             finished_at?: number | null;
             /**
-             * @description 回合结局；未结束为 null。它不携带 `goal_achieved`。
+             * @description 回合结局；未结束为 null（null 显式列在 enum 里）。它不携带 `goal_achieved`。
              * @enum {string|null}
              */
             outcome?: "completed" | "failed" | "cancelled" | "interrupted" | null;
@@ -941,7 +954,10 @@ export interface components {
          *
          *     开环移动收到 `motion.done` 只能得到
          *     `{lifecycle: completed, goal_achieved: null, evidence: board_reported}`；
-         *     `goal_achieved: true` 只能配 `evidence: sensor_verified`。
+         *     `goal_achieved` **非 null（true 或 false）都只能配 `evidence: sensor_verified`**：
+         *     `false` 必须是有证据证明未达成，`unknown`/`board_reported` 时只能是 null。
+         *     `motion.done` 只收尾仍为 `running` 的任务；终态优先后，晚到事件不得改写
+         *     已终结任务（terminal arbitration wins）。
          *     策略是机器可读的 `x-task-result-policy`，由契约测试逐条执行。
          */
         TaskResult: {
@@ -1656,7 +1672,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskHandle"];
                 };
             };
-            /** @description 参数不合法（缺单位、越界、未知 action/字段） */
+            /** @description 参数不合法（缺单位、零/负速度、未知 action/字段；量程包线由 Runtime Guard 判定） */
             400: {
                 headers: {
                     [name: string]: unknown;

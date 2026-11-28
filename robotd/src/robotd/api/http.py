@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import socket
 import threading
@@ -315,18 +316,19 @@ def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
             "缺少 distance_m（米）；不接受无单位的 distance",
             {"allowed": ["action", "distance_m", "speed_mps"]},
         )
-    if distance == 0.0 or abs(distance) > 0.3 or abs(distance) < 0.05:
+    if not math.isfinite(distance) or distance == 0.0:
         raise RobotdError(
             ErrorCode.VALIDATION,
-            "distance_m 必须在 ±0.05–0.3 米之间且不为 0",
-            {"min_abs": 0.05, "max_abs": 0.3},
+            "distance_m 必须是有限且不为 0 的米制位移（正=前进，负=后退）",
+            {"unit": "m", "nonzero": True},
         )
-    speed = _optional_number(body, "speed_mps", minimum=0.05)
-    if speed is not None and speed > 0.4:
+    # 量程/缺省速度留给 #87 Runtime Guard：契约只冻结单位、方向与非零。
+    speed = _optional_number(body, "speed_mps")
+    if speed is not None and (not math.isfinite(speed) or speed <= 0):
         raise RobotdError(
             ErrorCode.VALIDATION,
-            "speed_mps 不得超过 0.4",
-            {"min": 0.05, "max": 0.4},
+            "speed_mps 必须是大于 0 的速度大小（方向由 distance_m 的符号决定）",
+            {"unit": "m/s", "exclusive_minimum": 0},
         )
     return _call_capability(ctx.app, "task.submit", lambda _cap: {})
 

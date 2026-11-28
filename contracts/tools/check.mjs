@@ -148,6 +148,30 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
     }
   }
 
+  // TaskFeedback 是任务事件/查询共用的最小投影，不是 TaskResult：
+  // 它只能报生命周期状态与进度，不能携带达成结论或证据等级。
+  const feedback = schemas.TaskFeedback;
+  if (!feedback) {
+    semantic.push('缺 TaskFeedback schema（任务事件投影没有机器可读边界）');
+  } else {
+    if (feedback.additionalProperties !== false) {
+      semantic.push('TaskFeedback 必须 additionalProperties: false');
+    }
+    const want = ['progress', 'state', 'task_id'];
+    const have = [...(feedback.required ?? [])].sort();
+    if (JSON.stringify(have) !== JSON.stringify(want)) {
+      semantic.push(`TaskFeedback.required 必须精确是 ${want.join('/')}，实际 ${JSON.stringify(have)}`);
+    }
+    for (const banned of ['goal_achieved', 'evidence', 'lifecycle', 'result']) {
+      if (banned in (feedback.properties ?? {})) {
+        semantic.push(`TaskFeedback 不得携带 ${banned}（达成结论/证据只在 TaskResult）`);
+      }
+    }
+    if (schemaOf(feedback.properties?.state) !== schemas.TaskState) {
+      semantic.push('TaskFeedback.state 必须引用 TaskState，而不是 TaskResult.lifecycle');
+    }
+  }
+
   const req = schemas.TaskSubmitRequest;
   if (!req?.oneOf?.length) {
     semantic.push('TaskSubmitRequest 必须按 action 变体（oneOf）声明');
@@ -173,14 +197,28 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
       if ((move['x-units'] ?? {}).distance_m !== 'm' || (move['x-units'] ?? {}).speed_mps !== 'm/s') {
         semantic.push('MoveDistanceRequest.x-units 必须声明 distance_m=m / speed_mps=m/s');
       }
-      if (d['x-nonzero'] !== true || d['x-min-abs'] !== 0.05) {
-        semantic.push('distance_m 必须用 x-nonzero / x-min-abs 明确「区间内非零」约束');
+      if (d['x-nonzero'] !== true) {
+        semantic.push('distance_m 必须用 x-nonzero 声明「不得为 0」');
       }
-      if (typeof d.minimum !== 'number' || typeof d.maximum !== 'number' || !(d.minimum < 0 && d.maximum > 0)) {
-        semantic.push('distance_m 必须声明有符号的 minimum/maximum');
+      // 量程与缺省速度没有一手依据前不得冻结进机器可读契约（review on #85）：
+      // 只保留单位、有符号与非零；上下限与默认值由 #87 Runtime Guard 决定。
+      for (const key of ['minimum', 'maximum', 'x-min-abs', 'default']) {
+        if (key in d) {
+          semantic.push(`distance_m 不得声明未经定案的 ${key}；量程/缺省值留给 #87 Runtime Guard`);
+        }
       }
-      if (typeof s.minimum !== 'number' || typeof s.maximum !== 'number' || typeof s.default !== 'number') {
-        semantic.push('speed_mps 必须声明 minimum/maximum/default');
+      if (s.exclusiveMinimum !== 0 || 'minimum' in s) {
+        semantic.push('speed_mps 必须声明速度大小 > 0（exclusiveMinimum: 0）');
+      }
+      for (const key of ['maximum', 'default']) {
+        if (key in s) {
+          semantic.push(`speed_mps 不得声明未经定案的 ${key}；上限/缺省值留给 #87 Runtime Guard`);
+        }
+      }
+      if (!('default' in s) && move['x-default-policy']?.speed_mps !== 'deferred_to_runtime_guard') {
+        semantic.push(
+          'speed_mps 可省略且没有默认值时，必须声明 x-default-policy.speed_mps=deferred_to_runtime_guard（缺省值由 #87 决定）',
+        );
       }
     }
   }
@@ -208,15 +246,15 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
       semantic.push('TaskResult 缺 x-task-result-policy：lifecycle/goal_achieved/evidence 的对应关系必须机器可读');
     } else {
       const want = [
-        'goal_achieved_true_requires_sensor_verified',
+        'non_null_goal_achieved_requires_sensor_verified',
         'non_completed_lifecycle_requires_goal_achieved_null',
         'board_reported_is_not_goal_achieved',
       ];
       if (JSON.stringify(policy.invariants) !== JSON.stringify(want)) {
         semantic.push(`TaskResult.x-task-result-policy.invariants 必须精确是 ${want.join(', ')}`);
       }
-      if (policy.goal_achieved_true_requires?.evidence !== 'sensor_verified') {
-        semantic.push('goal_achieved=true 只能由 sensor_verified 支撑');
+      if (policy.goal_achieved_non_null_requires?.evidence !== 'sensor_verified') {
+        semantic.push('goal_achieved 非 null（true 或 false）只能由 sensor_verified 支撑');
       }
       const nullFor = policy.goal_achieved_must_be_null_for ?? [];
       if (nullFor.includes('completed')) semantic.push('completed 结果不应被强制 goal_achieved=null（可达成也可未知）');
@@ -235,6 +273,19 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
       if (policy.motion_done_implies?.lifecycle !== 'completed') {
         semantic.push('motion_done_implies.lifecycle 必须是 completed（动作/任务结束 ≠ 到位）');
       }
+      if (JSON.stringify(policy.motion_done_implies?.applies_when_state_in) !== JSON.stringify(['running'])) {
+        semantic.push('motion_done_implies 只能收尾 running 的任务；paused/终态不得被 motion.done 改成完成');
+      }
+      const arbitration = policy.terminal_arbitration;
+      if (arbitration?.rule !== 'first_terminal_wins') {
+        semantic.push('TaskResult 策略必须声明 terminal_arbitration.rule=first_terminal_wins');
+      }
+      if (JSON.stringify(arbitration?.terminal_states) !== JSON.stringify(['completed', 'failed', 'cancelled'])) {
+        semantic.push('terminal_arbitration.terminal_states 必须是 completed/failed/cancelled');
+      }
+      if (arbitration?.late_motion_done !== 'ignored') {
+        semantic.push('terminal_arbitration.late_motion_done 必须是 ignored：晚到事件不得改写终态');
+      }
     }
   }
   for (const l of ['accepted', 'running', 'paused']) {
@@ -252,6 +303,16 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
     }
     if ('goal_achieved' in (episode.properties ?? {})) {
       semantic.push('ActionEpisode 不得携带 goal_achieved（达成结论只在 TaskResult）');
+    }
+    const outcome = episode.properties?.outcome;
+    if (outcome?.nullable !== true) {
+      semantic.push('ActionEpisode.outcome 必须可为 null（回合未结束）');
+    }
+    if (JSON.stringify(outcome?.enum) !== JSON.stringify(['completed', 'failed', 'cancelled', 'interrupted', null])) {
+      semantic.push('ActionEpisode.outcome 必须精确是 completed/failed/cancelled/interrupted + null（open 回合）');
+    }
+    if (episode.properties?.finished_at?.nullable !== true) {
+      semantic.push('ActionEpisode.finished_at 必须可为 null（回合未结束）');
     }
   }
   for (const field of ['episode', 'result']) {
@@ -366,6 +427,17 @@ if (!failed) {
     const { OpenAPIBackend } = await import('openapi-backend');
     const api = new OpenAPIBackend({ definition: spec, validate: true });
     await api.init();
+    // validateDefinition 失败时 openapi-backend 只打印错误、不抛异常，路由会静默消失。
+    // 用一个合法实例做探针，确保文档真的编译成了可校验的操作。
+    const probe = api.validateRequest({
+      method: 'POST',
+      path: '/v1/tasks',
+      headers: {},
+      body: { action: 'move_distance', distance_m: 0.3, speed_mps: 0.15 },
+    });
+    if (!probe.valid) {
+      semantic.push(`openapi-backend 无法校验 task_submit 的合法请求：${JSON.stringify(probe.errors)}`);
+    }
   } catch (e) {
     semantic.push(`openapi-backend 校验文档失败：${e?.message ?? e}`);
   }
