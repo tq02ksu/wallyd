@@ -10,6 +10,7 @@ Node 侧 ``contracts/tools/task-contract.test.mjs`` 用 openapi-backend 校验�
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -100,13 +101,80 @@ def test_move_distance_requires_si_units(spec):
     # review on #85：没有一手依据的量程/缺省速度不得冻结；留给 #87 Runtime Guard。
     for key in ("minimum", "maximum", "x-min-abs", "default"):
         assert key not in distance, f"distance_m 不得声明没有一手依据的 {key}"
-    for key in ("maximum", "default"):
+    for key in ("maximum", "default", "exclusiveMinimum", "exclusiveMaximum"):
         assert key not in speed, f"speed_mps 不得声明没有一手依据的 {key}"
-    assert speed["exclusiveMinimum"] == 0
-    assert "minimum" not in speed
+    # OAS 3.0 的 exclusiveMinimum 只能是布尔且必须与 minimum 成对；数值写法不是有效
+    # 3.0，布尔写法又会让本仓库的 draft-07 meta-schema 判文档无效。严格 >0 用扩展
+    # x-positive 声明，由 handler（下方参数负例）与契约测试执行。
+    assert speed["x-positive"] is True
+    assert speed["minimum"] == 0
     # speed_mps 可省略；缺省值尚未定案，必须显式交给 #87，而不是让实现各自决定。
     assert move["x-default-policy"] == {"speed_mps": "deferred_to_runtime_guard"}
     assert move["properties"]["action"]["enum"] == ["move_distance"]
+
+
+_SUBSCHEMA_SINGLE = ("items", "additionalProperties", "additionalItems", "not")
+_SUBSCHEMA_LIST = ("allOf", "anyOf", "oneOf")
+_SUBSCHEMA_MAP = ("properties", "patternProperties")
+
+
+def _walk_schema(node: object, path: str, problems: list[str]) -> None:
+    """按 OAS 3.0/draft-04 检查排他上下界；与 contracts/tools/oas30.mjs 同规则。"""
+    if not isinstance(node, dict):
+        return
+    for key, pair in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+        if key not in node:
+            continue
+        value = node[key]
+        if not isinstance(value, bool):
+            problems.append(f"{path}/{key} 必须是 boolean（OAS 3.0/draft-04），实际 {value!r}")
+        elif isinstance(node.get(pair), bool) or not isinstance(node.get(pair), (int, float)):
+            problems.append(f"{path}/{key} 需要同时声明数值型 {pair}")
+    for key in _SUBSCHEMA_SINGLE:
+        _walk_schema(node.get(key), f"{path}/{key}", problems)
+    for key in _SUBSCHEMA_LIST:
+        for i, sub in enumerate(node.get(key) or []):
+            _walk_schema(sub, f"{path}/{key}[{i}]", problems)
+    for key in _SUBSCHEMA_MAP:
+        for name, sub in (node.get(key) or {}).items():
+            _walk_schema(sub, f"{path}/{key}/{name}", problems)
+
+
+def _schema_roots(doc: dict) -> list[tuple[str, dict]]:
+    roots: list[tuple[str, dict]] = []
+
+    def collect(node: object, path: str) -> None:
+        if isinstance(node, list):
+            for i, sub in enumerate(node):
+                collect(sub, f"{path}[{i}]")
+            return
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if key == "schema" and isinstance(value, dict):
+                roots.append((f"{path}/{key}", value))
+            elif key == "schemas" and path.endswith("/components"):
+                for name, sub in (value or {}).items():
+                    roots.append((f"{path}/{key}/{name}", sub))
+            collect(value, f"{path}/{key}")
+
+    collect(doc, "#")
+    return roots
+
+
+def test_oas30_exclusive_bounds_are_compliant(spec):
+    """数值型 exclusiveMinimum 能通过 openapi-backend 的 draft-07 meta-schema，
+    却不是有效 OAS 3.0；独立门禁拒绝它，CalibrationUpdate 也没有例外。"""
+    assert re.match(r"^3\.0\.\d+$", spec["openapi"]), spec["openapi"]
+    problems: list[str] = []
+    for path, root in _schema_roots(spec):
+        _walk_schema(root, path, problems)
+    assert problems == [], problems
+    calib = spec["components"]["schemas"]["CalibrationUpdate"]["properties"]
+    for field in ("steps_per_m", "wheelbase_mm"):
+        assert "exclusiveMinimum" not in calib[field]
+        assert calib[field]["x-positive"] is True
+        assert calib[field]["minimum"] == 0
 
 
 def test_task_handle_is_only_a_reference(spec):
@@ -176,6 +244,7 @@ def test_task_result_separates_lifecycle_goal_and_evidence(spec):
         "rule": "first_terminal_wins",
         "terminal_states": ["completed", "failed", "cancelled"],
         "late_motion_done": "ignored",
+        "late_motion_aborted": "ignored",
     }
 
 

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { oas30ComplianceProblems } from './oas30.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -207,8 +208,17 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
           semantic.push(`distance_m 不得声明未经定案的 ${key}；量程/缺省值留给 #87 Runtime Guard`);
         }
       }
-      if (s.exclusiveMinimum !== 0 || 'minimum' in s) {
-        semantic.push('speed_mps 必须声明速度大小 > 0（exclusiveMinimum: 0）');
+      // OAS 3.0 不接受数值型 exclusiveMinimum；布尔写法又会让本仓库的
+      // draft-07 meta-schema 判文档无效。严格 >0 用 x-positive 显式声明，
+      // 由契约测试、handler 与 #87 Runtime Guard 执行。
+      if (s['x-positive'] !== true) {
+        semantic.push('speed_mps 必须用 x-positive: true 声明速度大小 > 0');
+      }
+      if ('exclusiveMinimum' in s) {
+        semantic.push('speed_mps 不得使用 exclusiveMinimum：数值写法违反 OAS 3.0，布尔写法会让本仓库 AJV 判文档无效');
+      }
+      if (s.minimum !== 0) {
+        semantic.push('speed_mps 必须声明 minimum: 0（实例校验先拒绝负数），严格 >0 由 x-positive 执行');
       }
       for (const key of ['maximum', 'default']) {
         if (key in s) {
@@ -220,6 +230,22 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
           'speed_mps 可省略且没有默认值时，必须声明 x-default-policy.speed_mps=deferred_to_runtime_guard（缺省值由 #87 决定）',
         );
       }
+    }
+  }
+
+  // CalibrationUpdate 的 steps_per_m / wheelbase_mm 也是严格 > 0：同一套扩展，
+  // 避免「只改 GH-85 字段、全局门禁静默放过旧字段」。
+  const calib = schemas.CalibrationUpdate;
+  if (!calib) {
+    semantic.push('缺 CalibrationUpdate schema');
+  } else {
+    for (const field of ['steps_per_m', 'wheelbase_mm']) {
+      const f = calib.properties?.[field] ?? {};
+      if (f['x-positive'] !== true) semantic.push(`CalibrationUpdate.${field} 必须用 x-positive: true 声明 > 0`);
+      if ('exclusiveMinimum' in f) {
+        semantic.push(`CalibrationUpdate.${field} 不得使用 exclusiveMinimum（OAS 3.0 合规）`);
+      }
+      if (f.minimum !== 0) semantic.push(`CalibrationUpdate.${field} 必须声明 minimum: 0`);
     }
   }
 
@@ -283,8 +309,10 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
       if (JSON.stringify(arbitration?.terminal_states) !== JSON.stringify(['completed', 'failed', 'cancelled'])) {
         semantic.push('terminal_arbitration.terminal_states 必须是 completed/failed/cancelled');
       }
-      if (arbitration?.late_motion_done !== 'ignored') {
-        semantic.push('terminal_arbitration.late_motion_done 必须是 ignored：晚到事件不得改写终态');
+      for (const key of ['late_motion_done', 'late_motion_aborted']) {
+        if (arbitration?.[key] !== 'ignored') {
+          semantic.push(`terminal_arbitration.${key} 必须是 ignored：晚到的 motion.* 不得改写终态`);
+        }
       }
     }
   }
@@ -420,6 +448,12 @@ function walkRefs(node, path) {
   for (const [k, v] of Object.entries(node)) walkRefs(v, `${path}/${k}`);
 }
 walkRefs(spec, '#');
+
+// 2.4b-2 OAS 3.0 Schema Object 合规
+// 实例探针（2.4c）用的 AJV meta-schema 是 draft-07 数值语义，不能证明文档是
+// 有效 OAS 3.0。这里独立拒绝数值型 exclusiveMinimum/exclusiveMaximum，并要求
+// 布尔写法与 minimum/maximum 成对。CalibrationUpdate 也走同一门禁，没有例外。
+for (const msg of oas30ComplianceProblems(spec)) semantic.push(msg);
 
 // 2.4c 用真正的 openapi-backend 校验文档本身
 if (!failed) {

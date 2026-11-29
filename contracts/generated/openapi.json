@@ -3,7 +3,7 @@
   "info": {
     "title": "wallyd robotd API",
     "version": "1.0.0",
-    "description": "robotd 的对外契约。HTTP 用于控制与查询，`GET /v1/events` 升级为 WebSocket 后用于事件订阅。\n标记为 `debug` 的端点只在 robotd 以 `--debug` 启动时开放，不进 MCP 工具面。\n\n## 审批参数绑定（`x-requires-approval`）\n\n物理动作的审批声明是**对象**，不是布尔：\n\n```yaml\nx-requires-approval:\n  params: [text]      # 必须被用户听见并绑定的字段（可为空数组）\n```\n\n`params` 列出**用户确认时必须听见、授权凭据必须绑定**的请求字段。\n`contracts/generated/mcp-tools.json` 把它投影成 `approvalParams: string[]`；\n**字段存在即表示该能力需要审批**，`[]` 表示需审批但无参数可绑。\n\n授权凭据里的 `args_digest` 必须由两端用**同一份规范化规则**计算，规则本体是\n[`contracts/approval-digest.json`](approval-digest.json)（机器可读，Python 与 TS\n实现都读它，不各写一份）：\n\n- 只取 `params` 声明的字段，未声明的额外字段一律**排除**；\n- 键按 Unicode 码点升序排序；\n- 数字用 JSON 最简形式（`2` 不写 `2.0`、不用科学计数法）；\n- **缺失字段按 `null` 参与**（「没说」与「说是 null」不算同一个摘要）；\n- 字符串**不做** trim / 大小写折叠；\n- 规范化结果 UTF-8 编码后取 SHA-256，形如 `sha256:<hex>`。\n\n审批参数里的数字必须能用 IEEE-754 双精度精确表示（整数不超过 `2^53-1`）。\n超出范围的整数在 JSON 解析阶段就会失去精度，两端复算不可能一致；校验层应直接拒绝。\n\n可执行实现：`contracts/tools/approval-digest.mjs` 与\n`robotd/src/robotd/approval_digest.py`。\n\n### 什么时候需要重新签发凭据\n\n摘要规则本身只描述「怎么算」，不描述「什么时候必须重算」。风险方向的判据是：\n\n- **降低风险的参数变更不触发重签**：降速（`max_speed_mps` 调小）、缩短距离/时长\n  （`stop_width_ratio` 更接近停止距离、`max_seconds` 调小）。凭据里的\n  `args_digest` 只绑定 `params` 声明的字段，这些字段通常不在审批参数里；\n  即使调用方要求重算，也没有新的「用户确认内容」需要被听见。\n- **提高风险的参数变更必须重签**：加速、延长距离/时长、换目标\n  （`target_track_id` / `target`）。它们改变了用户确认过的语义。\n\n机器可读说明见 `contracts/approval-digest.json` 的 `risk_policy`；\n这条策略不改变摘要算法，也不改变已有凭据的校验方式。\n\n## 一次性授权凭据的传输\n\n需审批的端点要求请求头 `X-Wally-Approval`（见 `components.parameters.ApprovalCredential`）。\n凭据由 agentd 在用户语音确认后签发，robotd 只做**拒绝侧**校验：验签、capability 对齐、\n复算 `args_digest`、有效期、nonce 一次性。没有有效凭据一律 `403` + `E_APPROVAL`；\n`robot_stop` 是安全旁路，不需要凭据。凭据格式与共享秘密位置见\n[`docs/design/GH-18.md`](../docs/design/GH-18.md)。\n"
+    "description": "robotd 的对外契约。HTTP 用于控制与查询，`GET /v1/events` 升级为 WebSocket 后用于事件订阅。\n标记为 `debug` 的端点只在 robotd 以 `--debug` 启动时开放，不进 MCP 工具面。\n\n## 审批参数绑定（`x-requires-approval`）\n\n物理动作的审批声明是**对象**，不是布尔：\n\n```yaml\nx-requires-approval:\n  params: [text]      # 必须被用户听见并绑定的字段（可为空数组）\n```\n\n`params` 列出**用户确认时必须听见、授权凭据必须绑定**的请求字段。\n`contracts/generated/mcp-tools.json` 把它投影成 `approvalParams: string[]`；\n**字段存在即表示该能力需要审批**，`[]` 表示需审批但无参数可绑。\n\n授权凭据里的 `args_digest` 必须由两端用**同一份规范化规则**计算，规则本体是\n[`contracts/approval-digest.json`](approval-digest.json)（机器可读，Python 与 TS\n实现都读它，不各写一份）：\n\n- 只取 `params` 声明的字段，未声明的额外字段一律**排除**；\n- 键按 Unicode 码点升序排序；\n- 数字用 JSON 最简形式（`2` 不写 `2.0`、不用科学计数法）；\n- **缺失字段按 `null` 参与**（「没说」与「说是 null」不算同一个摘要）；\n- 字符串**不做** trim / 大小写折叠；\n- 规范化结果 UTF-8 编码后取 SHA-256，形如 `sha256:<hex>`。\n\n审批参数里的数字必须能用 IEEE-754 双精度精确表示（整数不超过 `2^53-1`）。\n超出范围的整数在 JSON 解析阶段就会失去精度，两端复算不可能一致；校验层应直接拒绝。\n\n可执行实现：`contracts/tools/approval-digest.mjs` 与\n`robotd/src/robotd/approval_digest.py`。\n\n### 什么时候需要重新签发凭据\n\n摘要规则本身只描述「怎么算」，不描述「什么时候必须重算」。风险方向的判据是：\n\n- **降低风险的参数变更不触发重签**：降速（`max_speed_mps` 调小）、缩短距离/时长\n  （`stop_width_ratio` 更接近停止距离、`max_seconds` 调小）。凭据里的\n  `args_digest` 只绑定 `params` 声明的字段，这些字段通常不在审批参数里；\n  即使调用方要求重算，也没有新的「用户确认内容」需要被听见。\n- **提高风险的参数变更必须重签**：加速、延长距离/时长、换目标\n  （`target_track_id` / `target`）。它们改变了用户确认过的语义。\n\n机器可读说明见 `contracts/approval-digest.json` 的 `risk_policy`；\n这条策略不改变摘要算法，也不改变已有凭据的校验方式。\n\n## 一次性授权凭据的传输\n\n需审批的端点要求请求头 `X-Wally-Approval`（见 `components.parameters.ApprovalCredential`）。\n凭据由 agentd 在用户语音确认后签发，robotd 只做**拒绝侧**校验：验签、capability 对齐、\n复算 `args_digest`、有效期、nonce 一次性。没有有效凭据一律 `403` + `E_APPROVAL`；\n`robot_stop` 是安全旁路，不需要凭据。凭据格式与共享秘密位置见\n[`docs/design/GH-18.md`](../docs/design/GH-18.md)。\n\n## 数值约束与 OpenAPI 3.0 合规\n\n本文件声明 `openapi: 3.0.3`。OAS 3.0 的 Schema Object 沿用 JSON Schema draft-04：\n`exclusiveMinimum` / `exclusiveMaximum` 只能是**布尔**，并且必须与\n`minimum` / `maximum` 成对出现；数值型（draft-07 语义）写法**不是**有效的 OAS 3.0。\n\n本仓库的 openapi-backend/AJV 内置 meta-schema 却是 draft-07 数值语义，布尔写法会让\n文档校验失败、所有路由静默消失。因此严格下界用显式扩展表达，语义固定为：\n\n- `x-positive: true`：值必须 `> 0`（同时声明 `minimum: 0` 让实例校验先拒绝负数）；\n- `x-nonzero: true`：值必须 `!= 0`（有符号字段）。\n\n扩展不是装饰：`contracts/tools/check.mjs` 的 OAS 3.0 合规门禁拒绝数值型\n`exclusiveMinimum`/`exclusiveMaximum`；`contracts/tools/task-contract.test.mjs`\n在实例上拒绝 `speed_mps=0` 与 `distance_m=0`，`task_submit` 的 robotd handler\n也直接拒绝 `speed_mps<=0` / `distance_m==0`。`CalibrationUpdate` 的写路径当前\n未实现（未知字段 400，其余 `503/E_UNAVAILABLE`），不会接受任何标定值。\n"
   },
   "servers": [
     {
@@ -1427,11 +1427,13 @@
         "properties": {
           "steps_per_m": {
             "type": "number",
-            "exclusiveMinimum": 0
+            "minimum": 0,
+            "x-positive": true
           },
           "wheelbase_mm": {
             "type": "number",
-            "exclusiveMinimum": 0
+            "minimum": 0,
+            "x-positive": true
           },
           "persist": {
             "type": "boolean",
@@ -1924,7 +1926,8 @@
           "speed_mps": {
             "type": "number",
             "format": "double",
-            "exclusiveMinimum": 0,
+            "minimum": 0,
+            "x-positive": true,
             "x-unit": "m/s",
             "description": "速度大小，米/秒（SI），必须 > 0；方向由 `distance_m` 的符号决定。\n本轮不设上限、不提供默认值：两者由 #87 Runtime Guard 决定。\n"
           }
@@ -2186,7 +2189,8 @@
               "failed",
               "cancelled"
             ],
-            "late_motion_done": "ignored"
+            "late_motion_done": "ignored",
+            "late_motion_aborted": "ignored"
           },
           "terminal_state_to_lifecycle": {
             "completed": "completed",

@@ -6,9 +6,11 @@
 // 只读契约与生成物，不建 HTTP 服务，离线可跑。
 import fs from 'node:fs';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { OpenAPIBackend } from 'openapi-backend';
 import { parse } from 'yaml';
+import { numericExtensionProblems, oas30ComplianceProblems } from './oas30.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -52,17 +54,16 @@ const runningTask = (extra = {}) => ({
 });
 const taskResponse = (body) => api.validateResponse(body, 'task_get', 200);
 
-// 契约为 JSON Schema 3.0 表达不了的约束提供可执行解释（当前是 x-nonzero；
-// 若将来声明 x-min-abs 也在这里执行）。
-function distanceProblems(body) {
+// 契约为 OAS 3.0 表达不了的数值约束提供可执行解释：distance_m 的 x-nonzero 与
+// speed_mps 的 x-positive。执行逻辑在 oas30.mjs，check.mjs 与本文件共用一份。
+function moveExtensionProblems(body) {
   const schema = spec.components.schemas.MoveDistanceRequest;
-  const distance = body?.distance_m;
-  if (typeof distance !== 'number') return ['distance_m 缺失或不是数字'];
   const problems = [];
-  const d = schema.properties.distance_m;
-  if (d['x-nonzero'] === true && distance === 0) problems.push('distance_m 不得为 0');
-  if (typeof d['x-min-abs'] === 'number' && Math.abs(distance) < d['x-min-abs']) {
-    problems.push(`|distance_m| 小于 ${d['x-min-abs']}`);
+  if ('distance_m' in body) {
+    problems.push(...numericExtensionProblems(schema.properties.distance_m, body.distance_m, 'distance_m'));
+  }
+  if ('speed_mps' in body) {
+    problems.push(...numericExtensionProblems(schema.properties.speed_mps, body.speed_mps, 'speed_mps'));
   }
   return problems;
 }
@@ -144,6 +145,51 @@ function feedbackProblems(payload) {
 
 const eventOf = (type) => events.events.find((e) => e.type === type);
 
+console.log('— OAS 3.0 Schema Object 合规（数值型 exclusiveMinimum 不是有效 3.0）');
+check('源契约通过合规门禁', () => {
+  const problems = oas30ComplianceProblems(spec);
+  if (problems.length) throw new Error(problems.join('; '));
+});
+check('门禁拒绝数值型 exclusiveMinimum（openapi-backend 实例探针不能替代）', () => {
+  const mutated = structuredClone(spec);
+  mutated.components.schemas.MoveDistanceRequest.properties.speed_mps.exclusiveMinimum = 0;
+  const problems = oas30ComplianceProblems(mutated);
+  if (!problems.some((p) => p.includes('exclusiveMinimum') && p.includes('boolean'))) {
+    throw new Error(problems.length ? problems.join('; ') : 'numeric exclusiveMinimum accepted');
+  }
+});
+check('门禁拒绝缺 minimum 的布尔 exclusiveMinimum', () => {
+  const mutated = structuredClone(spec);
+  const s = mutated.components.schemas.MoveDistanceRequest.properties.speed_mps;
+  delete s.minimum;
+  delete s['x-positive'];
+  s.exclusiveMinimum = true;
+  const problems = oas30ComplianceProblems(mutated);
+  if (!problems.some((p) => p.includes('minimum') && p.includes('成对'))) {
+    throw new Error(problems.length ? problems.join('; ') : 'unpaired boolean exclusiveMinimum accepted');
+  }
+});
+check('门禁接受 OAS 3.0 的成对布尔写法', () => {
+  const mutated = structuredClone(spec);
+  const s = mutated.components.schemas.MoveDistanceRequest.properties.speed_mps;
+  delete s['x-positive'];
+  s.exclusiveMinimum = true; // minimum: 0 仍在
+  const problems = oas30ComplianceProblems(mutated);
+  if (problems.length) throw new Error(problems.join('; '));
+});
+check('CalibrationUpdate 走同一门禁，没有静默例外', () => {
+  const calib = spec.components.schemas.CalibrationUpdate.properties;
+  for (const field of ['steps_per_m', 'wheelbase_mm']) {
+    if ('exclusiveMinimum' in calib[field]) throw new Error(`CalibrationUpdate.${field} 仍有数值型 exclusiveMinimum`);
+    if (calib[field]['x-positive'] !== true) throw new Error(`CalibrationUpdate.${field} 缺 x-positive`);
+  }
+  const mutated = structuredClone(spec);
+  mutated.components.schemas.CalibrationUpdate.properties.steps_per_m.exclusiveMinimum = 0;
+  if (oas30ComplianceProblems(mutated).length === 0) {
+    throw new Error('CalibrationUpdate 被合规门禁静默放过');
+  }
+});
+
 console.log('— submitTask(move_distance) 请求');
 check('distance_m=0.3, speed_mps=0.15 受理', () => {
   const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: 0.15 });
@@ -176,11 +222,14 @@ check('量程与默认速度未冻结（留给 #87 Runtime Guard）', () => {
     if (key in d) throw new Error(`distance_m 声明了没有一手依据的 ${key}`);
   }
   const s = move.properties.speed_mps;
-  for (const key of ['maximum', 'default']) {
+  for (const key of ['maximum', 'default', 'exclusiveMinimum', 'exclusiveMaximum']) {
     if (key in s) throw new Error(`speed_mps 声明了没有一手依据的 ${key}`);
   }
-  if (!(s.exclusiveMinimum === 0 && !('minimum' in s))) {
-    throw new Error('speed_mps 必须声明速度大小 > 0');
+  if (s['x-positive'] !== true) {
+    throw new Error('speed_mps 必须用 x-positive 声明速度大小 > 0');
+  }
+  if (s.minimum !== 0) {
+    throw new Error('speed_mps 必须声明 minimum: 0（负数由实例校验拒绝）');
   }
   if (move['x-default-policy']?.speed_mps !== 'deferred_to_runtime_guard') {
     throw new Error('省略 speed_mps 时的缺省策略没有声明为交给 #87');
@@ -191,11 +240,12 @@ check('schema 层不发明量程：distance_m=1.0 不被拒（包线由 #87 判�
   if (!r.valid) throw new Error('schema invented an unproven distance bound');
 });
 check('distance_m=0 被 x-nonzero 拒', () => {
-  if (distanceProblems({ distance_m: 0 }).length === 0) throw new Error('zero distance accepted');
+  if (moveExtensionProblems({ distance_m: 0 }).length === 0) throw new Error('zero distance accepted');
 });
-check('speed_mps=0 被拒', () => {
-  const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: 0 });
-  if (r.valid) throw new Error('zero speed accepted');
+check('speed_mps=0 被 x-positive 拒（OAS 3.0 无法在 schema 里写严格下界）', () => {
+  // minimum: 0 只拒绝负数；0 本身必须由 x-positive 的执行器拒绝。
+  if (moveExtensionProblems({ speed_mps: 0 }).length === 0) throw new Error('zero speed accepted');
+  if (moveExtensionProblems({ speed_mps: 0.15 }).length) throw new Error('positive speed rejected');
 });
 check('负 speed_mps 被拒（方向由 distance_m 符号决定）', () => {
   const r = submitBody({ action: 'move_distance', distance_m: 0.3, speed_mps: -0.15 });
@@ -402,58 +452,127 @@ check('motion.done 按策略最多得到 goal_achieved=null', () => {
   }
 });
 
-// 用契约里声明的策略模拟 #86 的事件归并：终态优先，只收尾 running 的任务。
-// 这里不实现 Task Executive，只证明策略字段足以推导出「晚到事件不改写终态」。
-function reduceMotionDone(task) {
+// 用契约里声明的策略模拟 #86 的事件归并。先算出「粗心实现会写入的候选结果」，
+// 再应用 terminal arbitration / applies_when_state_in 守卫；守卫失效时下面的
+// 深比较会抓到 state、result 或 episode 的任意字段被改写，而不是只看一个字段。
+const MOTION_EVENTS = {
+  'motion.done': {
+    lateKey: 'late_motion_done',
+    implied: () => spec.components.schemas.TaskResult['x-task-result-policy'].motion_done_implies,
+    candidate: (task, implied) => ({
+      ...task,
+      state: 'completed',
+      progress: 1,
+      finished_at: 1_700_000_002_000,
+      cancelable: false,
+      result: { lifecycle: implied.lifecycle, goal_achieved: implied.goal_achieved, evidence: implied.evidence },
+    }),
+  },
+  'motion.aborted': {
+    lateKey: 'late_motion_aborted',
+    implied: () => ({ applies_when_state_in: ['running'] }),
+    candidate: (task) => ({
+      ...task,
+      state: 'cancelled',
+      finished_at: 1_700_000_002_000,
+      cancelable: false,
+      episode: { ...task.episode, finished_at: 1_700_000_002_000, outcome: 'interrupted', reason: 'stop' },
+      result: { lifecycle: 'interrupted', goal_achieved: null, evidence: 'unknown', reason: 'stop' },
+    }),
+  },
+};
+
+function mergeMotionEvent(task, type) {
   const policy = spec.components.schemas.TaskResult['x-task-result-policy'];
-  if (policy.terminal_arbitration.terminal_states.includes(task.state)) return task;
-  if (!policy.motion_done_implies.applies_when_state_in.includes(task.state)) return task;
-  return {
-    ...task,
-    state: 'completed',
-    result: {
-      lifecycle: policy.motion_done_implies.lifecycle,
-      goal_achieved: policy.motion_done_implies.goal_achieved,
-      evidence: policy.motion_done_implies.evidence,
-    },
-  };
+  const ev = MOTION_EVENTS[type];
+  const implied = ev.implied();
+  const candidate = ev.candidate(task, implied);
+  const arbitration = policy.terminal_arbitration;
+  if (arbitration.terminal_states.includes(task.state) && arbitration[ev.lateKey] === 'ignored') return task;
+  if (!implied.applies_when_state_in.includes(task.state)) return task;
+  return candidate;
 }
+
+const terminalTask = (state, result, outcome) => ({
+  task_id: 't-1',
+  capability: 'task_submit',
+  state,
+  progress: state === 'completed' ? 1 : 0.3,
+  started_at: 1_700_000_000_000,
+  finished_at: 1_700_000_001_000,
+  cancelable: false,
+  exclusivity: 'motion',
+  episode: {
+    episode_id: 'ep-1',
+    task_id: 't-1',
+    action: 'move_distance',
+    started_at: 1_700_000_000_000,
+    finished_at: 1_700_000_001_000,
+    outcome,
+  },
+  result,
+});
+
+const TERMINAL_TASKS = {
+  completed: terminalTask(
+    'completed',
+    { lifecycle: 'completed', goal_achieved: true, evidence: 'sensor_verified' },
+    'completed',
+  ),
+  failed: terminalTask(
+    'failed',
+    {
+      lifecycle: 'failed',
+      goal_achieved: null,
+      evidence: 'unknown',
+      reason: 'board_abort',
+      error: { code: 'E_BOARD', message: '板侧中止' },
+    },
+    'failed',
+  ),
+  cancelled: terminalTask(
+    'cancelled',
+    { lifecycle: 'cancelled', goal_achieved: null, evidence: 'unknown', reason: 'user_cancel' },
+    'cancelled',
+  ),
+};
+
 check('running 任务收到 motion.done → completed / null / board_reported', () => {
-  const next = reduceMotionDone({ task_id: 't-1', state: 'running' });
+  const next = mergeMotionEvent(runningTask(), 'motion.done');
   if (next.state !== 'completed') throw new Error(`state ${next.state}`);
   if (next.result.goal_achieved !== null) throw new Error('motion.done produced a goal verdict');
   if (next.result.evidence !== 'board_reported') throw new Error('motion.done evidence is not board_reported');
 });
-check('cancelled 任务晚到 motion.done 不改写终态', () => {
-  const terminal = { task_id: 't-1', state: 'cancelled', result: { lifecycle: 'cancelled', goal_achieved: null, evidence: 'unknown' } };
-  const next = reduceMotionDone(terminal);
-  if (next.state !== 'cancelled' || next.result.lifecycle !== 'cancelled') {
-    throw new Error('late motion.done overwrote a cancelled task');
+check('终态 fixture 本身是合法 Task 投影', () => {
+  for (const [state, task] of Object.entries(TERMINAL_TASKS)) {
+    const r = taskResponse(task);
+    if (!r.valid) throw new Error(`${state}: ${JSON.stringify(r.errors)}`);
   }
 });
-check('failed 任务晚到 motion.done 不改写终态', () => {
-  const terminal = { task_id: 't-1', state: 'failed', result: { lifecycle: 'failed', goal_achieved: null, evidence: 'unknown' } };
-  const next = reduceMotionDone(terminal);
-  if (next.state !== 'failed' || next.result.lifecycle !== 'failed') {
-    throw new Error('late motion.done overwrote a failed task');
+for (const type of Object.keys(MOTION_EVENTS)) {
+  for (const [state, terminal] of Object.entries(TERMINAL_TASKS)) {
+    check(`${state} 任务晚到 ${type} 不改写完整 task/result/episode`, () => {
+      const ev = MOTION_EVENTS[type];
+      // 先证明候选确实会改写终态，否则下面的深比较是空转。
+      assert.notDeepStrictEqual(ev.candidate(terminal, ev.implied()), terminal);
+      const next = mergeMotionEvent(structuredClone(terminal), type);
+      assert.deepStrictEqual(next, terminal);
+    });
   }
-});
-check('completed 任务晚到 motion.done 不改写已有结果', () => {
-  const terminal = { task_id: 't-1', state: 'completed', result: { lifecycle: 'completed', goal_achieved: true, evidence: 'sensor_verified' } };
-  const next = reduceMotionDone(terminal);
-  if (next.result.goal_achieved !== true) throw new Error('late motion.done overwrote a sensor-verified result');
-});
+}
 check('paused 任务不被 motion.done 改成 completed', () => {
-  const next = reduceMotionDone({ task_id: 't-1', state: 'paused' });
+  const next = mergeMotionEvent({ task_id: 't-1', state: 'paused' }, 'motion.done');
   if (next.state !== 'paused') throw new Error('motion.done closed a paused task');
 });
-check('契约声明 terminal arbitration wins', () => {
+check('契约声明 terminal arbitration wins（done 与 aborted 都忽略）', () => {
   const policy = spec.components.schemas.TaskResult['x-task-result-policy'].terminal_arbitration;
   if (policy.rule !== 'first_terminal_wins') throw new Error('terminal arbitration rule missing');
   if (JSON.stringify(policy.terminal_states) !== JSON.stringify(['completed', 'failed', 'cancelled'])) {
     throw new Error('terminal state set drifted');
   }
-  if (policy.late_motion_done !== 'ignored') throw new Error('late motion.done is not ignored');
+  for (const key of ['late_motion_done', 'late_motion_aborted']) {
+    if (policy[key] !== 'ignored') throw new Error(`${key} is not ignored`);
+  }
 });
 check('合法 motion.aborted', () => {
   const problems = payloadProblems(abortedSpec, {

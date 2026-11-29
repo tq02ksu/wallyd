@@ -57,6 +57,24 @@ info:
     复算 `args_digest`、有效期、nonce 一次性。没有有效凭据一律 `403` + `E_APPROVAL`；
     `robot_stop` 是安全旁路，不需要凭据。凭据格式与共享秘密位置见
     [`docs/design/GH-18.md`](../docs/design/GH-18.md)。
+
+    ## 数值约束与 OpenAPI 3.0 合规
+
+    本文件声明 `openapi: 3.0.3`。OAS 3.0 的 Schema Object 沿用 JSON Schema draft-04：
+    `exclusiveMinimum` / `exclusiveMaximum` 只能是**布尔**，并且必须与
+    `minimum` / `maximum` 成对出现；数值型（draft-07 语义）写法**不是**有效的 OAS 3.0。
+
+    本仓库的 openapi-backend/AJV 内置 meta-schema 却是 draft-07 数值语义，布尔写法会让
+    文档校验失败、所有路由静默消失。因此严格下界用显式扩展表达，语义固定为：
+
+    - `x-positive: true`：值必须 `> 0`（同时声明 `minimum: 0` 让实例校验先拒绝负数）；
+    - `x-nonzero: true`：值必须 `!= 0`（有符号字段）。
+
+    扩展不是装饰：`contracts/tools/check.mjs` 的 OAS 3.0 合规门禁拒绝数值型
+    `exclusiveMinimum`/`exclusiveMaximum`；`contracts/tools/task-contract.test.mjs`
+    在实例上拒绝 `speed_mps=0` 与 `distance_m=0`，`task_submit` 的 robotd handler
+    也直接拒绝 `speed_mps<=0` / `distance_m==0`。`CalibrationUpdate` 的写路径当前
+    未实现（未知字段 400，其余 `503/E_UNAVAILABLE`），不会接受任何标定值。
 servers:
   # 端口由启动配置（--http / ROBOTD_HTTP_PORT）决定，默认 8787；此处只示意回环地址，
   # 不要把某个具体端口写死成契约的一部分（robotd 只绑 127.0.0.1，不监听 0.0.0.0）。
@@ -1040,10 +1058,13 @@ components:
       properties:
         steps_per_m:
           type: number
-          exclusiveMinimum: 0
+          minimum: 0
+          # 严格 > 0 用 OAS 3.0 允许的扩展表达；数值型 exclusiveMinimum 违反 3.0。
+          x-positive: true
         wheelbase_mm:
           type: number
-          exclusiveMinimum: 0
+          minimum: 0
+          x-positive: true
         persist:
           type: boolean
           default: false
@@ -1414,10 +1435,14 @@ components:
         speed_mps:
           type: number
           format: double
-          # 速度大小必须 > 0。OAS 3.0 的布尔写法（minimum: 0 + exclusiveMinimum: true）
-          # 会让 openapi-backend 的 AJV 解析失败、整份文档的路由悄悄消失；此处用
-          # JSON Schema 的数值写法，本仓库的契约门禁会真正拒绝 speed_mps=0。
-          exclusiveMinimum: 0
+          minimum: 0
+          # 速度大小必须 > 0。严格下界用 x-positive 声明（与 distance_m 的
+          # x-nonzero 同风格）：OAS 3.0 的布尔 exclusiveMinimum 会让本仓库
+          # openapi-backend/AJV 的 draft-07 meta-schema 判文档无效、路由静默消失；
+          # 数值型 exclusiveMinimum 又违反 OAS 3.0。契约测试、handler 与
+          # #87 Runtime Guard 负责拒绝 speed_mps=0，check.mjs 的合规门禁拒绝
+          # 数值型 exclusiveMinimum 再次混入。
+          x-positive: true
           x-unit: m/s
           description: |
             速度大小，米/秒（SI），必须 > 0；方向由 `distance_m` 的符号决定。
@@ -1624,6 +1649,8 @@ components:
           rule: first_terminal_wins
           terminal_states: [completed, failed, cancelled]
           late_motion_done: ignored
+          # 晚到的 motion.aborted 同样不得改写终态（含 completed 上的 result/episode）。
+          late_motion_aborted: ignored
         terminal_state_to_lifecycle:
           completed: completed
           failed: failed
