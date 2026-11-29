@@ -54,8 +54,12 @@ def test_cancel_motion_task_stops_the_board_before_finishing():
     # 只改任务表会让电机继续跑：运动任务取消必须先下发 stop。
     assert ("stop", {}) in board.calls
     assert app.tasks.get(task.task_id).state is TaskState.CANCELLED
-    # 运动取消走 stop 编排：原因是结构化的 user_stop_api（与 GH-48 之前一致）。
-    assert app.tasks.get(task.task_id).reason == "user_stop_api"
+    # DELETE 是调用方主动取消：板侧 stop 是它的后果，不是终态原因。
+    # 安全停止（POST /v1/robot/stop）才记 user_stop_api 并得到 interrupted lifecycle。
+    task_after = app.tasks.get(task.task_id)
+    assert task_after.reason == "requested"
+    assert task_after.result is not None
+    assert task_after.result.lifecycle == "cancelled"
     app.shutdown()
 
 

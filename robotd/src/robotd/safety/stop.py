@@ -65,12 +65,17 @@ class StopCoordinator:
         state: StopState | str | None = None,
         notify_board: bool = True,
         source: str = "host",
+        terminal_reason: str | None = None,
     ) -> dict[str, Any]:
         """有序停止的**本地部分**。
 
         每次停止都发两条事件：``safety.stopped``（动作发生）与
         ``safety.stop_requested``（结构化原因 + 确认状态）。``cause`` 是唯一判据；
         ``detail`` 只供人读。板侧已主动停机时用 ``notify_board=False``，避免反向再发 stop。
+
+        ``terminal_reason`` 只覆盖**任务终态**记录的原始原因：``cancel_task`` 用它把
+        「调用方取消（requested）」与「安全停止（StopCause）」分开。安全事件仍记
+        真实 ``cause``，两者不互相冒充。
         """
         if cause is not None:
             if isinstance(cause, StopCause):
@@ -84,18 +89,21 @@ class StopCoordinator:
         self._audio.abort_response("stop")
         stopped_motion = 0
         stopped_task_id: str | None = None
+        stopped_episode_id: str | None = None
+        task_reason = terminal_reason or stop_cause.value
         for task in self._tasks.list():
             if task.exclusivity is Exclusivity.MOTION and not task.terminal:
                 # stop 仍能打断 paused（它仍是取消，语义不变）；定时器一并撤销。
                 self._tasks.clear_pause_timer(task.task_id)
-                self._tasks.finish(task.task_id, TaskState.CANCELLED, reason=stop_cause.value)
+                self._tasks.finish(task.task_id, TaskState.CANCELLED, reason=task_reason)
                 stopped_motion += 1
                 if stopped_task_id is None:
                     stopped_task_id = task.task_id
+                    stopped_episode_id = task.episode_id
             elif task.capability in {"robot.speak", "robot.announce"} and not task.terminal:
                 # 兜底：没有活跃 response 的播报任务（例如桥未接上）也必须收尾为 cancelled，
                 # 不能留在 running 让调用方以为还在念。
-                self._tasks.finish(task.task_id, TaskState.CANCELLED, reason=stop_cause.value)
+                self._tasks.finish(task.task_id, TaskState.CANCELLED, reason=task_reason)
         board_ack: bool | None = None
         board = self._board()
         if notify_board and board is not None:
@@ -132,8 +140,8 @@ class StopCoordinator:
             if stopped_motion:
                 detail = f"{detail}（终止 {stopped_motion} 个运动任务）"
 
-        self._kernel.emit("safety.stopped", reason=legacy_stop_reason(stop_cause), source=source)
-        self._emit_stop_requested(stop_cause, stop_state, detail, stopped_task_id)
+        self._emit_stopped(stop_cause, source, stopped_task_id, stopped_episode_id)
+        self._emit_stop_requested(stop_cause, stop_state, detail, stopped_task_id, stopped_episode_id)
         return {
             "ok": True,
             "stopped": True,
@@ -160,7 +168,9 @@ class StopCoordinator:
         if task.terminal:
             return task
         if task.exclusivity is Exclusivity.MOTION:
-            self.request_stop(reason="task_cancel")
+            # 板侧 stop 是这次取消的后果，不是终态原因：任务以 requested 收尾，
+            # safety.* 事件仍记真实 cause（user_stop_api）。
+            self.request_stop(reason="task_cancel", terminal_reason="requested")
         self._tasks.clear_pause_timer(task_id)
         return self._tasks.finish(task_id, TaskState.CANCELLED, reason="requested")
 
@@ -224,6 +234,7 @@ class StopCoordinator:
         state: StopState,
         detail: str,
         task_id: str | None = None,
+        episode_id: str | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "cause": cause.value,
@@ -232,4 +243,21 @@ class StopCoordinator:
         }
         if task_id:
             payload["task_id"] = task_id
+        if episode_id:
+            payload["episode_id"] = episode_id
         self._kernel.emit("safety.stop_requested", payload)
+
+    def _emit_stopped(
+        self,
+        cause: StopCause,
+        source: str,
+        task_id: str | None,
+        episode_id: str | None,
+    ) -> None:
+        """``safety.stopped``：停止动作已发生（不是物理静止证明）。"""
+        payload: dict[str, Any] = {"reason": legacy_stop_reason(cause), "source": source}
+        if task_id:
+            payload["task_id"] = task_id
+        if episode_id:
+            payload["episode_id"] = episode_id
+        self._kernel.emit("safety.stopped", payload)

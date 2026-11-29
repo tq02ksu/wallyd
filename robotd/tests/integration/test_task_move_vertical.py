@@ -14,6 +14,7 @@ from robotd.api.http import RouteContext, _h_task_cancel, _h_task_get, _h_task_s
 from robotd.app import App
 from robotd.config import Config
 from robotd.core.errors import ErrorCode, RobotdError
+from robotd.safety.causes import StopCause
 from tests.helpers import FakeBoard, FakeClock
 
 
@@ -180,6 +181,7 @@ def test_cancel_is_terminal_and_late_motion_done_is_ignored():
     cancelled = _h_task_cancel(_task_ctx(app, task_id, method="DELETE"))
     assert cancelled["state"] == "cancelled"
     assert cancelled["result"]["lifecycle"] == "cancelled"
+    assert cancelled["result"]["reason"] == "requested"
     assert cancelled["result"]["goal_achieved"] is None
     assert cancelled["episode"]["outcome"] == "cancelled"
     seq_after_cancel = app.kernel.last_seq
@@ -224,6 +226,31 @@ def test_motion_aborted_enters_interrupted_terminal_state():
         "reason": "board_abort",
     }
     assert app.snapshot()["task_id"] is None
+    app.shutdown()
+
+
+def test_safety_stop_interrupts_running_move_and_late_facts_are_ignored():
+    """安全停止 ≠ 调用方取消：state 仍是 cancelled，lifecycle 与 episode 都是 interrupted。"""
+    app = make_app()
+    task_id = submit_move(app)
+
+    app.safety.request_stop(cause=StopCause.USER_STOP_API, detail="用户按下停止")
+
+    public = _h_task_get(_task_ctx(app, task_id))
+    assert public["state"] == "cancelled"
+    assert public["episode"]["outcome"] == "interrupted"
+    assert public["result"] == {
+        "lifecycle": "interrupted",
+        "goal_achieved": None,
+        "evidence": "unknown",
+        "reason": "user_stop_api",
+    }
+    assert app.snapshot()["task_id"] is None
+
+    before_seq = app.kernel.last_seq
+    app.fake_motion.complete(task_id)  # 晚到事实只进日志，不得改写已提交终态
+    assert app.kernel.last_seq == before_seq + 1
+    assert _h_task_get(_task_ctx(app, task_id)) == public
     app.shutdown()
 
 

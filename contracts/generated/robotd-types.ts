@@ -282,8 +282,11 @@ export interface paths {
          *     - 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；
          *       板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。
          *
-         *     **当前状态（GH-85）**：契约先行，路由已声明但能力未实现，显式返回
-         *     `503/E_UNAVAILABLE`；不得据此认为任务已创建。
+         *     **当前状态（GH-86）**：`--sim` 下已实现离线纵向链——受理后创建
+         *     `RobotTask` + `ActionEpisode`，由 fake Motion 产生 `motion.done` /
+         *     `motion.aborted`，Task Executive 消费事实并提交终态。真实串口运动适配
+         *     尚未实现：没有 fake Motion（非 `--sim`）时仍返回 `503/E_UNAVAILABLE`，
+         *     不创建任务、不伪造 `task_id`。
          */
         post: operations["task_submit"];
         delete?: never;
@@ -799,8 +802,8 @@ export interface components {
          */
         TaskFeedback: {
             task_id: string;
-            /** @description 对应的 ActionEpisode；当前实现暂未产生，故不设为必填。 */
-            episode_id?: string;
+            /** @description 对应的 ActionEpisode；GH-86 起所有任务受理都会创建，故为必填。 */
+            episode_id: string;
             state: components["schemas"]["TaskState"];
             /** @description 0–1；未知进度时保持 0，不得编造。 */
             progress: number;
@@ -856,6 +859,9 @@ export interface components {
          *     （没有改变任何被确认过的参数）。
          *     终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，
          *     晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。
+         *     安全停止让 `state` 仍为 `cancelled`，但 `result.lifecycle` 是
+         *     `interrupted`：state 记「任务没做完」，lifecycle 记「为什么没做完」
+         *     （见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。
          *     任务仅在当前进程生命周期内可查询（不持久化）。
          *     本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/
          *     `progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。
@@ -911,8 +917,11 @@ export interface components {
          * @description 任务**终态**的生命周期结论，不是 `TaskState` 的别名：
          *     `accepted`/`running`/`paused` 不是合法结果。
          *     `cancelled` = 调用方主动取消（含 pause_timeout/deadline）；
-         *     `interrupted` = 被安全停止、抢占或设备丢失打断（原因码见
-         *     `TaskResult.x-task-result-policy.interrupted_causes`）。
+         *     `interrupted` = 被安全停止、抢占或设备丢失打断（原因类别见
+         *     `TaskResult.x-task-result-policy.interrupted_causes`，具体 reason →
+         *     lifecycle 的映射见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。
+         *     `interrupted` 的任务状态仍是 `cancelled`：state 记「任务没做完」，lifecycle
+         *     记「为什么没做完」。
          * @enum {string}
          */
         TaskLifecycle: "completed" | "failed" | "cancelled" | "interrupted";

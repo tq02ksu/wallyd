@@ -86,7 +86,8 @@
           "required": false,
           "enum": ["board_reset", "timeout", "lost_link", "device_fault", "internal", "unspecified"]
         }
-      }
+      },
+      "notes": "reason 是契约稳定码：内部原因（音频桥退出、音频不可用、动作中止原因等）必须先映射到本枚举再发出；原始原因只保留在 TaskResult.reason 与 ActionEpisode.reason。机器可读映射见 openapi.yaml 的 TaskResult.x-task-result-policy.event_reason_mapping。"
     },
     {
       "type": "task.cancelled",
@@ -104,7 +105,7 @@
           "enum": ["requested", "stop", "preempted", "deadline", "pause_timeout"]
         }
       },
-      "notes": "pause_timeout = 暂停超过上限（pause_max_seconds）自动取消；同时会先发 task.pause_expired。"
+      "notes": "pause_timeout = 暂停超过上限（pause_max_seconds）自动取消；同时会先发 task.pause_expired。reason 同样是契约稳定码：安全停止（StopCause）、动作中止与音频取消等内部原因必须先映射到本枚举，原始原因保留在 TaskResult/ActionEpisode（机器可读映射见 TaskResult.x-task-result-policy.event_reason_mapping）。"
     },
     {
       "type": "task.paused",
@@ -226,7 +227,7 @@
         "task_id": {"type": "string", "required": false},
         "episode_id": {"type": "string", "required": false, "notes": "被停止的 ActionEpisode（若有运动回合被打断）；用于把安全停止关联回动作回合。"}
       },
-      "notes": "只表示停止动作已发生，不表示物理静止（板侧应答 ≠ 物理静止证明）。"
+      "notes": "只表示停止动作已发生，不表示物理静止（板侧应答 ≠ 物理静止证明）。GH-86 起，若本次停止打断了一个运动回合，payload 带被停止任务的 task_id 与 episode_id，用于把安全停止关联回 ActionEpisode。"
     },
     {
       "type": "safety.stop_requested",
@@ -624,7 +625,7 @@
     "登记表与 openapi.yaml 的 components.schemas 共用 envelope：WsEvent。两份文件的 version 必须一致。",
     "新增事件时必须同时改本文件与 docs/spec/robotd-interface-contract.md §6.2 的类别表。",
     "每条事件必须二选一：在 robotd/src/robotd/core/kernel.py 的 _reduce 有显式分支（改状态），或标 no_state: true（合法但只记日志）。robotd/tests/contract/test_event_registry.py 双向校验；未登记的事件名在分配序号前即被拒绝。",
-    "GH-85：motion.done / motion.aborted 现在标 no_state（契约先行，Task Executive 在 #86 接入后移除并加 _reduce 分支）。事件只表达动作回合事实；**任何事件都不携带 goal_achieved**，达成结论只在 TaskResult 里，且非 null 的 goal_achieved 需要 sensor_verified 证据。终态不可回转：任务已终结后晚到的 motion.* 不得改写终态（见 TaskResult.x-task-result-policy.terminal_arbitration）。",
+    "GH-86：motion.done / motion.aborted **保持 no_state**，不再按 GH-85 的旧计划加 _reduce 分支。事件只表达动作回合事实；终态由 Task Executive 消费事实后以一次 task.* 提交落地（同一 plan 收尾 ActionEpisode、推进 RobotTask、投影 RobotState）。原因见 docs/design/GH-86.md D2：终态需要同时收尾 episode 并发布 task.* 反馈，而 _reduce 不允许再发布事件。**任何事件都不携带 goal_achieved**，达成结论只在 TaskResult 里，且非 null 的 goal_achieved 需要 sensor_verified 证据。终态不可回转：任务已终结后晚到的 motion.* 不得改写终态（见 TaskResult.x-task-result-policy.terminal_arbitration）。",
     "GH-85：stop_confirmation 是停止确认语义的唯一机器可读来源；无 id 的串口 stop 写成功不得升级为 confirmed。"
   ]
 }

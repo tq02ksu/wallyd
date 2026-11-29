@@ -42,6 +42,93 @@ _MOTION_ABORT_FAILURES: dict[str, tuple[ErrorCode, str]] = {
 }
 
 
+#: ``task.failed.reason`` 的契约枚举是 board_reset/timeout/lost_link/device_fault/
+#: internal/unspecified。内部原因（音频桥退出、音频不可用、动作中止原因等）必须
+#: 先映射再进事件；原始原因只保留在 TaskResult/ActionEpisode。机器可读版本见
+#: ``TaskResult.x-task-result-policy.event_reason_mapping``。
+_EVENT_FAILED_REASON_MAP: dict[str, str] = {
+    "board_reset": "board_reset",
+    "timeout": "timeout",
+    "link_lost": "lost_link",
+    "device_lost": "lost_link",
+    "fault": "device_fault",
+    "device_fault": "device_fault",
+    "internal": "internal",
+    "internal_error": "internal",
+    "bridge_exit": "internal",
+    "engine_error": "internal",
+    "audio_unavailable": "internal",
+    "shutdown": "internal",
+    "unspecified": "unspecified",
+}
+_EVENT_FAILED_REASON_FALLBACK = "unspecified"
+
+#: ``task.cancelled.reason`` 的契约枚举是 requested/stop/preempted/deadline/
+#: pause_timeout。安全停止 cause、动作中止原因与音频取消都先映射到稳定码。
+_EVENT_CANCELLED_REASON_MAP: dict[str, str] = {
+    "requested": "requested",
+    "user_cancel": "requested",
+    "cancelled": "requested",
+    "task_cancel": "requested",
+    "stop": "stop",
+    "user_stop_api": "stop",
+    "user_voice": "stop",
+    "obstacle": "stop",
+    "watchdog_timeout": "stop",
+    "param_out_of_range": "stop",
+    "observation_stale": "stop",
+    "device_lost": "stop",
+    "bridge_exit": "stop",
+    "internal_error": "stop",
+    "board_abort": "stop",
+    "board_reset": "stop",
+    "preempted": "preempted",
+    "interrupted": "preempted",
+    "deadline": "deadline",
+    "pause_timeout": "pause_timeout",
+}
+_EVENT_CANCELLED_REASON_FALLBACK = "requested"
+
+#: ``RobotTask.state=cancelled`` 不等于 ``TaskResult.lifecycle=cancelled``：
+#: 安全停止/抢占/动作中止让任务以 cancelled 状态收尾，但生命周期结论是
+#: interrupted（ADR-0014）。机器可读版本见
+#: ``TaskResult.x-task-result-policy.cancelled_state_lifecycle``。
+_INTERRUPTED_CANCELLED_REASONS = frozenset(
+    {
+        "user_stop_api",
+        "user_voice",
+        "obstacle",
+        "watchdog_timeout",
+        "param_out_of_range",
+        "observation_stale",
+        "device_lost",
+        "bridge_exit",
+        "internal_error",
+        "board_reset",
+        "stop",
+        "board_abort",
+        "preempted",
+        "interrupted",
+    }
+)
+
+
+def _event_reason(state: TaskState, reason: str | None) -> str | None:
+    """内部原因 → ``task.*`` 事件的契约稳定码。"""
+    if state is TaskState.FAILED:
+        return _EVENT_FAILED_REASON_MAP.get(reason or "", _EVENT_FAILED_REASON_FALLBACK)
+    if state is TaskState.CANCELLED:
+        return _EVENT_CANCELLED_REASON_MAP.get(reason or "", _EVENT_CANCELLED_REASON_FALLBACK)
+    return None
+
+
+def _lifecycle_for(state: TaskState, reason: str | None) -> str:
+    """终态 + 原始原因 → ``TaskResult.lifecycle``。"""
+    if state is TaskState.CANCELLED and (reason or "") in _INTERRUPTED_CANCELLED_REASONS:
+        return "interrupted"
+    return state.value
+
+
 def _timer_schedule(delay_ms: int, fn: Callable[[], None]) -> threading.Timer:
     """一次性定时（不是轮询）。daemon 线程，进程退出不阻塞。"""
     timer = threading.Timer(max(0, int(delay_ms)) / 1000.0, fn)
@@ -227,11 +314,9 @@ class TaskExecutive:
 
         if aborted:
             state, result = self._abort_outcome(payload)
-            episode_outcome = "failed" if state is TaskState.FAILED else "interrupted"
         else:
             state = TaskState.COMPLETED
             result = TaskResult(lifecycle="completed", goal_achieved=None, evidence="board_reported")
-            episode_outcome = "completed"
 
         # 事件名用函数内字面量表：事件登记表门禁按源码枚举，变量无法被它看见。
         event_map = {
@@ -263,34 +348,21 @@ class TaskExecutive:
                 task.reason = result.reason
                 task.pause_expires_at = None
                 task._paused_at_mono_ns = None
-                episode.close(episode_outcome, result.reason)
+                # ActionEpisode 的 outcome 与 lifecycle 同源：动作「为什么结束」。
+                episode.close(result.lifecycle, result.reason)
                 self._arbiter.release(staged, task)
                 staged.project_tasks()
                 finished.append(task)
-                # 事件 reason 用 task.* 契约的稳定枚举；动作原因保留在 TaskResult/Episode。
+                # 事件 reason 在 _finish_payload 里映射成 task.* 契约的稳定码。
                 return self._finish_payload(
                     task,
                     state,
                     error=result.error,
-                    reason=self._event_reason(state, result.reason),
+                    reason=result.reason,
                 )
 
             self._kernel.commit(event_map[state], plan)
             return finished[0] if finished else None
-
-    @staticmethod
-    def _event_reason(state: TaskState, motion_reason: str | None) -> str | None:
-        """把 ``motion.aborted.reason`` 映射到 ``task.*`` 事件的稳定原因码。"""
-        if state is TaskState.FAILED:
-            return {
-                "timeout": "timeout",
-                "link_lost": "lost_link",
-                "fault": "device_fault",
-                "internal": "internal",
-            }.get(motion_reason or "", "unspecified")
-        if state is TaskState.CANCELLED:
-            return "stop"
-        return None
 
     @staticmethod
     def _abort_outcome(payload: Mapping[str, Any]) -> tuple[TaskState, TaskResult]:
@@ -299,20 +371,13 @@ class TaskExecutive:
         raw_evidence = payload.get("evidence")
         evidence = raw_evidence if raw_evidence in {"board_reported", "unknown"} else "unknown"
         if reason in _MOTION_ABORT_CANCELLED:
-            return TaskState.CANCELLED, TaskResult(
-                lifecycle="interrupted",
-                goal_achieved=None,
-                evidence=evidence,
-                reason=reason,
+            return TaskState.CANCELLED, TaskExecutive._default_result(
+                TaskState.CANCELLED, error=None, reason=reason, evidence=evidence
             )
         code, message = _MOTION_ABORT_FAILURES.get(reason, (ErrorCode.INTERNAL, "未知的动作中止原因"))
         error = TaskError(code.value, message, {"motion_reason": reason})
-        return TaskState.FAILED, TaskResult(
-            lifecycle="failed",
-            goal_achieved=None,
-            evidence=evidence,
-            reason=reason,
-            error=error,
+        return TaskState.FAILED, TaskExecutive._default_result(
+            TaskState.FAILED, error=error, reason=reason, evidence=evidence
         )
 
     # ------------------------------------------------------------ 私有
@@ -398,7 +463,14 @@ class TaskExecutive:
                     {"task_id": task_id},
                 ) from exc
             # safety.stopped 只表示停止动作已发生，不是物理静止证明（契约口径）。
-            self._kernel.emit("safety.stopped", reason="task_pause", source="host", task_id=task_id)
+            # episode_id 让这次停止能关联回被打断的动作回合（#85 D5.2）。
+            self._kernel.emit(
+                "safety.stopped",
+                reason="task_pause",
+                source="host",
+                task_id=task_id,
+                episode_id=paused.episode_id,
+            )
             return paused
 
     def resume(self, task_id: str) -> RobotTask:
@@ -511,14 +583,13 @@ class TaskExecutive:
         error: TaskError | None = None,
         reason: str | None = None,
         task_result: TaskResult | None = None,
-        episode_outcome: str | None = None,
     ) -> RobotTask:
         """提交终态。**只提交一次**：已终结的任务重复调用直接返回原记录。
 
         ``task_result`` 用于动作事实给出的精确结论（例如 ``motion.done`` 的
-        ``board_reported``）；省略时按终态状态生成保守结果（goal 未知、证据
-        unknown）。ActionEpisode 的 outcome 默认与任务终态同名，动作中止可显式
-        传 ``interrupted``。
+        ``board_reported``）；省略时按终态与原始原因生成保守结果（goal 未知、
+        证据 unknown）。``ActionEpisode.outcome`` 与 ``TaskResult.lifecycle`` 同源
+        （安全停止是 interrupted），不再接受单独 outcome 参数，避免两个写入点。
         """
         if not state.terminal:
             raise ValueError("finish() 只接受终态")
@@ -553,7 +624,9 @@ class TaskExecutive:
                 self._arbiter.release(staged, task)
                 episode = staged.episodes.get(task.episode_id)
                 if episode is not None and episode.open:
-                    episode.close(episode_outcome or state.value, reason)
+                    # ActionEpisode 的 outcome 与 TaskResult.lifecycle 同源：动作
+                    # 「为什么结束」。安全停止时它是 interrupted，不是 cancelled。
+                    episode.close(task.result.lifecycle, reason)
                 staged.project_tasks()
                 result.append(task)
                 return self._finish_payload(task, state, error=error, reason=reason)
@@ -567,18 +640,18 @@ class TaskExecutive:
         *,
         error: TaskError | None,
         reason: str | None,
+        evidence: str = "unknown",
     ) -> TaskResult:
+        """按终态与原始原因生成保守结果；cancelled 的 interrupted 例外查同一张表。"""
         if state is TaskState.COMPLETED:
-            return TaskResult(lifecycle="completed", goal_achieved=None, evidence="unknown", reason=reason)
-        if state is TaskState.FAILED:
-            return TaskResult(
-                lifecycle="failed",
-                goal_achieved=None,
-                evidence="unknown",
-                reason=reason,
-                error=error,
-            )
-        return TaskResult(lifecycle="cancelled", goal_achieved=None, evidence="unknown", reason=reason)
+            return TaskResult(lifecycle="completed", goal_achieved=None, evidence=evidence, reason=reason)
+        return TaskResult(
+            lifecycle=_lifecycle_for(state, reason),
+            goal_achieved=None,
+            evidence=evidence,
+            reason=reason,
+            error=error if state is TaskState.FAILED else None,
+        )
 
     @staticmethod
     def _finish_payload(
@@ -597,9 +670,9 @@ class TaskExecutive:
         }
         if state is TaskState.FAILED:
             payload["error"] = (error or TaskError("E_INTERNAL", "未提供错误")).to_public()
-            payload["reason"] = reason or "unspecified"
+            payload["reason"] = _event_reason(state, reason)
         elif state is TaskState.CANCELLED:
-            payload["reason"] = reason or "requested"
+            payload["reason"] = _event_reason(state, reason)
         return payload
 
     def expire_paused_task(self, task_id: str, *, announced: bool) -> bool:

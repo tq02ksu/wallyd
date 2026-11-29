@@ -69,6 +69,14 @@ is terminal-only. `TaskResult` policy
 `{lifecycle: completed, goal_achieved: null, evidence: board_reported}` only
 while the task is still running. Terminal states win: a late `motion.done` or
 `motion.aborted` never rewrites a cancelled, failed, or completed task.
+A safety stop closes the task with state `cancelled` but
+`TaskResult.lifecycle: interrupted`, and the same interrupted outcome closes the
+`ActionEpisode`; the mapping is machine-readable in
+`TaskResult.x-task-result-policy.cancelled_state_lifecycle`. `task.*` event
+`reason` values are contract stable codes: internal causes (safety-stop cause,
+audio bridge exit, `engine_error`, `audio_unavailable`) are mapped by
+`event_reason_mapping` before they reach an event, while the raw cause stays on
+`TaskResult.reason` and `ActionEpisode.reason`.
 `contracts/events.json.stop_confirmation` defines stop confirmation: serial write
 success is at most `requested`, and a stop without a request id can never become
 `confirmed`. Since #86, `task_submit` is implemented for an offline vertical

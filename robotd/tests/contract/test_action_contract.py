@@ -19,6 +19,7 @@ from robotd.api.http import RouteContext, _h_task_submit, build_routes
 from robotd.capabilities import Implementation, Registry
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.core.types import TaskState
+from robotd.task import executive as task_executive
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -224,7 +225,9 @@ def test_task_feedback_projects_lifecycle_not_result(spec):
     """TaskFeedback 只报状态/进度；达成结论与证据等级只在 TaskResult。"""
     feedback = spec["components"]["schemas"]["TaskFeedback"]
     assert feedback["additionalProperties"] is False
-    assert set(feedback["required"]) == {"task_id", "state", "progress"}
+    # GH-86：受理即创建 ActionEpisode，反馈必须能关联回动作回合。
+    assert set(feedback["required"]) == {"task_id", "episode_id", "state", "progress"}
+    assert "暂未产生" not in feedback["properties"]["episode_id"]["description"]
     for banned in ("goal_achieved", "evidence", "lifecycle", "result"):
         assert banned not in feedback["properties"]
     assert feedback["properties"]["state"]["$ref"].endswith("/TaskState")
@@ -346,6 +349,66 @@ def test_task_submit_route_is_implemented_for_fake_motion(spec):
 
     operation = spec["paths"]["/v1/tasks"]["post"]
     assert operation["operationId"] == route.operation_id
+    # 契约描述必须与实现状态一致：GH-86 在 --sim/fake Motion 下返回 200，
+    # 非 sim 才是 503；不能再宣称「路由已声明但能力未实现」。
+    description = operation["description"]
+    assert "GH-86" in description
+    assert "已实现" in description
+    assert "503/E_UNAVAILABLE" in description
+    assert "契约先行，路由已声明但能力未实现" not in description
+
+
+def test_task_result_policy_maps_reasons_to_lifecycle_and_event_codes(spec, events):
+    """GH-86 评审：cancelled 的 interrupted 例外与 task.* reason 映射必须机器可读。"""
+    result = spec["components"]["schemas"]["TaskResult"]
+    policy = result["x-task-result-policy"]
+    assert events["events"]  # 事件登记表已加载
+
+    cancelled_lifecycle = policy["cancelled_state_lifecycle"]
+    assert cancelled_lifecycle["default"] == "cancelled"
+    assert set(cancelled_lifecycle["interrupted_reasons"]).isdisjoint(
+        cancelled_lifecycle["cancelled_reasons"]
+    )
+    # 动作中止的 stop/board_abort 已经是 interrupted 结论，必须同一张表覆盖。
+    assert {"stop", "board_abort"} <= set(cancelled_lifecycle["interrupted_reasons"])
+    # 普通取消/暂停超时不得被升级成 interrupted。
+    assert {"requested", "pause_timeout", "deadline"} <= set(cancelled_lifecycle["cancelled_reasons"])
+
+    source = {ev["type"]: ev for ev in load_source()["events"]}
+    mapping = policy["event_reason_mapping"]
+    for state, contract_event in (("failed", "task.failed"), ("cancelled", "task.cancelled")):
+        allowed = set(source[contract_event]["payload"]["reason"]["enum"])
+        table = mapping[state]
+        assert set(table["map"].values()) <= allowed
+        assert table["fallback"] in allowed
+
+    # 所有 StopCause 都必须能映射成 task.cancelled 的稳定码，并归入 interrupted。
+    cancelled_map = mapping["cancelled"]["map"]
+    interrupted = set(cancelled_lifecycle["interrupted_reasons"])
+    for cause in (
+        "user_voice",
+        "user_stop_api",
+        "obstacle",
+        "watchdog_timeout",
+        "param_out_of_range",
+        "observation_stale",
+        "device_lost",
+        "bridge_exit",
+        "internal_error",
+    ):
+        assert cancelled_map[cause] in set(source["task.cancelled"]["payload"]["reason"]["enum"])
+        assert cause in interrupted, f"安全停止 {cause} 必须得到 interrupted lifecycle"
+
+    # 实现查的必须是同一份语义，而不是各写一张表。
+    assert dict(task_executive._EVENT_FAILED_REASON_MAP) == mapping["failed"]["map"]
+    assert task_executive._EVENT_FAILED_REASON_FALLBACK == mapping["failed"]["fallback"]
+    assert dict(task_executive._EVENT_CANCELLED_REASON_MAP) == mapping["cancelled"]["map"]
+    assert task_executive._EVENT_CANCELLED_REASON_FALLBACK == mapping["cancelled"]["fallback"]
+    assert set(task_executive._INTERRUPTED_CANCELLED_REASONS) == interrupted
+    # 每个已知的内部原因都必须同时有事件映射与 lifecycle 归类：新增一个原因却
+    # 忘了归类时，它会静默落进 default，安全停止就可能被记成普通取消。
+    classified = interrupted | set(cancelled_lifecycle["cancelled_reasons"])
+    assert set(task_executive._EVENT_CANCELLED_REASON_MAP) == classified
 
 
 @pytest.mark.parametrize(
