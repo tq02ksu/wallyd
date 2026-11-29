@@ -362,7 +362,10 @@ def test_pause_expiry_cancels_and_announces_fixed_sentence():
     types = [ev.type for ev in events]
     assert "task.pause_expired" in types
     expired = next(ev for ev in events if ev.type == "task.pause_expired")
-    assert expired.payload == {"task_id": task_id, "announced": True}
+    assert expired.payload["task_id"] == task_id
+    assert expired.payload["announced"] is True
+    assert expired.payload["state"] == "paused"
+    assert expired.payload["episode_id"] == app.tasks.get(task_id).episode_id
     cancelled = next(ev for ev in events if ev.type == "task.cancelled")
     assert cancelled.payload["reason"] == "pause_timeout"
     assert audio.spoken == [PAUSE_EXPIRED_TEXT]
@@ -382,7 +385,10 @@ def test_pause_expiry_without_audio_bridge_reports_not_announced():
     scheduler.fire_all()
 
     expired = next(ev for ev in events if ev.type == "task.pause_expired")
-    assert expired.payload == {"task_id": task_id, "announced": False}
+    assert expired.payload["task_id"] == task_id
+    assert expired.payload["announced"] is False
+    assert expired.payload["state"] == "paused"
+    assert expired.payload["episode_id"] == app.tasks.get(task_id).episode_id
     assert app.tasks.get(task_id).state is TaskState.CANCELLED
     app.shutdown()
 

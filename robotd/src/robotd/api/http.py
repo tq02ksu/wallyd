@@ -42,7 +42,7 @@ from ..core.announce import (
 )
 from ..core.errors import ErrorCode, RobotdError, wrap_unexpected
 from ..safety import StopCause, is_valid_cause
-from ..core.types import Exclusivity
+from ..core.types import Exclusivity, TaskState
 from . import events as events_api
 from .ws import WsProtocolError, parse_handshake
 
@@ -288,16 +288,35 @@ def _stop_result_or_timeout(result: dict[str, Any]) -> dict[str, Any]:
 
 def _h_task_get(ctx: RouteContext) -> dict[str, Any]:
     task_id = ctx.params["task_id"]
-    return _call_capability(ctx.app, "task.get", lambda _cap: ctx.app.tasks.get(task_id).to_public())
+    return _call_capability(ctx.app, "task.get", lambda _cap: ctx.app.tasks.public(task_id))
+
+
+_IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
+
+
+def _idempotency_key(ctx: RouteContext) -> str | None:
+    """可选 ``Idempotency-Key`` 头；省略时不去重。格式与契约参数一致。"""
+    if ctx.handler is None:
+        return None
+    raw = ctx.handler.headers.get("Idempotency-Key")
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not 8 <= len(key) <= 128 or not _IDEMPOTENCY_PATTERN.match(key):
+        raise RobotdError(
+            ErrorCode.VALIDATION,
+            "Idempotency-Key 必须是 8–128 位 [A-Za-z0-9_.:-]",
+            {"header": "Idempotency-Key"},
+        )
+    return key
 
 
 def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
-    """``task_submit``（GH-85 契约先行）。
+    """``task_submit``：受理 ``move_distance`` 并返回只含 ``task_id`` 的 TaskHandle。
 
-    本轮只做契约级参数检查：缺单位、越界、未知 action 必须给出 400，而不是让
-    「未实现」的 503 掩盖调用方写错了字段。真正的受理（返回 TaskHandle、建
-    RobotTask/ActionEpisode）由 #86 的 Task Executive 实现；能力未实现前
-    ``_call_capability`` 统一返回 503/E_UNAVAILABLE，**不伪造 task_id**。
+    参数错误（缺单位、零位移、显式 null、未知 action/字段）先于「Motion 是否
+    可用」返回 400；只有 fake Motion 已装配时才创建 RobotTask/ActionEpisode，
+    否则明确 503/E_UNAVAILABLE，**不伪造 task_id**。
     """
     body = ctx.body
     if "distance" in body:
@@ -309,6 +328,10 @@ def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
     _reject_unknown(body, {"action", "distance_m", "speed_mps"})
     if body.get("action") != "move_distance":
         raise RobotdError(ErrorCode.VALIDATION, "字段 action 目前只能是 move_distance")
+    # 显式 null 不是「省略」：非 nullable 字段必须按非法请求拒绝。
+    for field in ("distance_m", "speed_mps"):
+        if field in body and body[field] is None:
+            raise RobotdError(ErrorCode.VALIDATION, f"字段 {field} 不能为 null")
     distance = _optional_number(body, "distance_m")
     if distance is None:
         raise RobotdError(
@@ -330,15 +353,39 @@ def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
             "speed_mps 必须是大于 0 的速度大小（方向由 distance_m 的符号决定）",
             {"unit": "m/s", "exclusive_minimum": 0},
         )
-    return _call_capability(ctx.app, "task.submit", lambda _cap: {})
+    key = _idempotency_key(ctx)
+
+    def run(_cap: Any) -> dict[str, Any]:
+        motion = ctx.app.fake_motion
+        if motion is None:
+            raise RobotdError(
+                ErrorCode.UNAVAILABLE,
+                "move_distance 需要 fake Motion（仅 --sim）；未接真机运动适配",
+                {"capability": "task.submit"},
+            )
+        task = ctx.app.tasks.submit_move_distance(distance, speed, idempotency_key=key)
+        if task.state is TaskState.RUNNING:
+            motion.start(
+                task_id=task.task_id,
+                episode_id=task.episode_id,
+                action="move_distance",
+                distance_m=distance,
+                speed_mps=speed,
+            )
+        return {"task_id": task.task_id}
+
+    return _call_capability(ctx.app, "task.submit", run)
 
 
 def _h_task_cancel(ctx: RouteContext) -> dict[str, Any]:
     task_id = ctx.params["task_id"]
+
     # 取消策略（运动任务联动 stop）在 Safety；handler 只调用端口。
-    return _call_capability(
-        ctx.app, "task.cancel", lambda _cap: ctx.app.safety.cancel_task(task_id).to_public()
-    )
+    def run(_cap: Any) -> dict[str, Any]:
+        ctx.app.safety.cancel_task(task_id)
+        return ctx.app.tasks.public(task_id)
+
+    return _call_capability(ctx.app, "task.cancel", run)
 
 
 def _h_task_pause(ctx: RouteContext) -> dict[str, Any]:
@@ -349,19 +396,29 @@ def _h_task_pause(ctx: RouteContext) -> dict[str, Any]:
     """
     task_id = ctx.params["task_id"]
     _reject_unknown(ctx.body, set())
-    return _call_capability(ctx.app, "task.pause", lambda _cap: ctx.app.tasks.pause(task_id).to_public())
+
+    def run(_cap: Any) -> dict[str, Any]:
+        ctx.app.tasks.pause(task_id)
+        return ctx.app.tasks.public(task_id)
+
+    return _call_capability(ctx.app, "task.pause", run)
 
 
 def _h_task_resume(ctx: RouteContext) -> dict[str, Any]:
     """``task_resume``：从 paused 回到 running；不新建任务、不重发动作能力。"""
     task_id = ctx.params["task_id"]
     _reject_unknown(ctx.body, set())
-    return _call_capability(ctx.app, "task.resume", lambda _cap: ctx.app.tasks.resume(task_id).to_public())
+
+    def run(_cap: Any) -> dict[str, Any]:
+        ctx.app.tasks.resume(task_id)
+        return ctx.app.tasks.public(task_id)
+
+    return _call_capability(ctx.app, "task.resume", run)
 
 
 def _h_tasks_list(ctx: RouteContext) -> dict[str, Any]:
     state_q = (ctx.query.get("state") or [""])[0]
-    tasks = [t.to_public() for t in ctx.app.tasks.list()]
+    tasks = ctx.app.tasks.public_list()
     if state_q:
         tasks = [t for t in tasks if t["state"] == state_q]
     return {"tasks": tasks}
@@ -545,7 +602,8 @@ def _h_follow(ctx: RouteContext) -> dict[str, Any]:
         raise RobotdError(ErrorCode.VALIDATION, "max_distance_m 不得超过 10 米")
 
     def run(_cap: Any) -> dict[str, Any]:
-        return ctx.app.tasks.submit("robot.follow", Exclusivity.MOTION).to_public()
+        task = ctx.app.tasks.submit("robot.follow", Exclusivity.MOTION)
+        return ctx.app.tasks.public(task.task_id)
 
     return _call_capability(ctx.app, "robot.follow", run)
 
@@ -669,7 +727,7 @@ def _h_debug_state(ctx: RouteContext) -> dict[str, Any]:
 
 
 def _h_debug_tasks(ctx: RouteContext) -> dict[str, Any]:
-    return {"tasks": [t.to_public() for t in ctx.app.tasks.list()]}
+    return {"tasks": ctx.app.tasks.public_list()}
 
 
 def _h_debug_events(ctx: RouteContext) -> dict[str, Any]:

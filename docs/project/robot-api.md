@@ -71,8 +71,11 @@ while the task is still running. Terminal states win: a late `motion.done` or
 `motion.aborted` never rewrites a cancelled, failed, or completed task.
 `contracts/events.json.stop_confirmation` defines stop confirmation: serial write
 success is at most `requested`, and a stop without a request id can never become
-`confirmed`. The `task_submit` route is contract-first and returns
-`503/E_UNAVAILABLE` until Task Executive lands in #86; it is excluded from the
+`confirmed`. Since #86, `task_submit` is implemented for an offline vertical
+slice: it creates the `RobotTask` and `ActionEpisode`, hands the action to a
+fake Motion (only under `--sim`), and consumes `motion.done` / `motion.aborted`
+in the Task Executive. Real serial motion remains unimplemented; without a fake
+Motion the route returns `503/E_UNAVAILABLE`. The route stays excluded from the
 curated Codex tool surface with `x-mcp-exclude`.
 
 No new API is considered available until the owning machine-readable contract,

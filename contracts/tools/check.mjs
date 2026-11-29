@@ -129,7 +129,7 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
     semantic.push('缺少 POST /v1/tasks（task_submit）：submitTask(move_distance) 没有入口');
   } else {
     if (submit['x-mcp-exclude'] !== true) {
-      semantic.push('task_submit 必须标 x-mcp-exclude: true：契约先行阶段不得自动投影成 Codex 工具');
+      semantic.push('task_submit 必须标 x-mcp-exclude: true：不得因 HTTP 路由自动投影成 Codex 工具');
     }
     if (approvalOf(submit) !== null) semantic.push('task_submit 不得要求逐动作审批（ADR-0014/0016）');
     const handle = schemas.TaskHandle;
@@ -411,7 +411,7 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
   const mcpPath = path.join(ROOT, 'generated', 'mcp-tools.json');
   if (fs.existsSync(mcpPath)) {
     const names = JSON.parse(fs.readFileSync(mcpPath, 'utf8')).map((t) => t.name);
-    if (names.includes('task_submit')) semantic.push('task_submit 在实现前不得进入 mcp-tools.json');
+    if (names.includes('task_submit')) semantic.push('task_submit 未显式进入 curated 面，不得出现在 mcp-tools.json');
     if (names.some((n) => /robot_move|move_distance/.test(n))) {
       semantic.push('mcp-tools.json 出现了直接 robot_move/move_distance 工具（设备原语禁令）');
     }

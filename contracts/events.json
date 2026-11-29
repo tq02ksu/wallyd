@@ -39,9 +39,11 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode（GH-86 起随任务受理产生；当前实现尚未产出，故暂为可选）。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode；GH-86 起随任务受理一起创建。"},
         "capability": {"type": "string", "required": true},
-        "exclusivity": {"type": "string", "enum": ["motion", "soft"], "required": true}
+        "exclusivity": {"type": "string", "enum": ["motion", "soft"], "required": true},
+        "state": {"type": "string", "enum": ["accepted", "running", "paused", "completed", "failed", "cancelled"], "required": true, "notes": "受理后的任务状态（M0 一次提交落 running）。"},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true, "notes": "初始进度；未知时是 0，不编造。"}
       }
     },
     {
@@ -50,7 +52,8 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
+        "state": {"type": "string", "enum": ["accepted", "running", "paused", "completed", "failed", "cancelled"], "required": true},
         "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true}
       }
     },
@@ -60,8 +63,10 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；终态不因此自动推出 goal_achieved。"},
-        "capability": {"type": "string", "required": true}
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode；终态不因此自动推出 goal_achieved。"},
+        "capability": {"type": "string", "required": true},
+        "state": {"type": "string", "enum": ["completed"], "required": true},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true}
       },
       "notes": "只表示任务生命周期完成；不表示物理到位或目标达成。达成结论只在 TaskResult 里；goal_achieved 非 null（true 或 false）都需要 sensor_verified 证据。"
     },
@@ -71,8 +76,10 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
         "capability": {"type": "string", "required": true},
+        "state": {"type": "string", "enum": ["failed"], "required": true},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true},
         "error": {"type": "object", "required": true, "$ref": "TaskError"},
         "reason": {
           "type": "string",
@@ -87,8 +94,10 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
         "capability": {"type": "string", "required": true},
+        "state": {"type": "string", "enum": ["cancelled"], "required": true},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true},
         "reason": {
           "type": "string",
           "required": true,
@@ -103,8 +112,10 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
         "capability": {"type": "string", "required": true},
+        "state": {"type": "string", "enum": ["paused"], "required": true},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true},
         "pause_expires_at": {
           "type": "integer",
           "required": true,
@@ -119,8 +130,10 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
         "capability": {"type": "string", "required": true},
+        "state": {"type": "string", "enum": ["running"], "required": true},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true},
         "paused_ms": {"type": "integer", "required": true, "notes": "本次暂停持续时长（毫秒）。"}
       },
       "notes": "恢复不新建任务、不重新签发审批凭据：任务 id 不变，也不会有第二个 task.started。"
@@ -131,7 +144,9 @@
       "no_state": true,
       "payload": {
         "task_id": {"type": "string", "required": true},
-        "episode_id": {"type": "string", "required": false, "notes": "对应的 ActionEpisode；当前实现尚未产出。"},
+        "episode_id": {"type": "string", "required": true, "notes": "对应的 ActionEpisode。"},
+        "state": {"type": "string", "enum": ["paused"], "required": true, "notes": "到期事件发生时任务仍是 paused；随后的 task.cancelled 才提交终态。"},
+        "progress": {"type": "number", "minimum": 0, "maximum": 1, "required": true},
         "announced": {
           "type": "boolean",
           "required": true,
@@ -173,7 +188,7 @@
           "notes": "板侧回报的步数（open-loop 事实）；不能换算成「已到位」。"
         }
       },
-      "notes": "动作结束事实，不是成功证明。**不得携带 goal_achieved**：TaskResult 从本事件最多得到 {lifecycle: completed, goal_achieved: null, evidence: board_reported}；只有可观测传感器证据才能给出非 null 的 goal_achieved。只在该任务仍为 running 时收尾；terminal arbitration wins——任务已 cancelled/failed/completed 时晚到的 motion.done 必须被忽略，不得改写终态。GH-86 接入 Task Executive 后移除 no_state 并加 _reduce 分支。"
+      "notes": "动作结束事实，不是成功证明。**不得携带 goal_achieved**：TaskResult 从本事件最多得到 {lifecycle: completed, goal_achieved: null, evidence: board_reported}；只有可观测传感器证据才能给出非 null 的 goal_achieved。只在该任务仍为 running 时收尾；terminal arbitration wins——任务已 cancelled/failed/completed 时晚到的 motion.done 必须被忽略，不得改写终态。GH-86 起由 Task Executive 消费并提交 task.completed；本事件本身 no_state（事实不改任务状态）。"
     },
     {
       "type": "motion.aborted",
@@ -196,7 +211,7 @@
           "notes": "board_reported = 板侧报告中止；unknown = 没有可匹配的板侧事实（例如断链），不得升级成完成或达成。"
         }
       },
-      "notes": "动作被中止。它收尾 ActionEpisode，但**不证明物理已停稳**（停止证明见 safety.stop_requested 的 state）。同样不得携带 goal_achieved；任务已处于终态时不得改写终态。GH-86 接入后移除 no_state。"
+      "notes": "动作被中止。它收尾 ActionEpisode，但**不证明物理已停稳**（停止证明见 safety.stop_requested 的 state）。同样不得携带 goal_achieved；任务已处于终态时不得改写终态。GH-86 起由 Task Executive 消费并提交 task.cancelled/task.failed；本事件本身 no_state。"
     },
     {
       "type": "safety.stopped",

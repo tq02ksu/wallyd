@@ -18,6 +18,7 @@ import pytest
 from robotd.api.http import RouteContext, _h_task_submit, build_routes
 from robotd.capabilities import Implementation, Registry
 from robotd.core.errors import ErrorCode, RobotdError
+from robotd.core.types import TaskState
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -57,6 +58,37 @@ def schema_of(spec: dict, node: dict) -> dict:
 class _FakeApp:
     def __init__(self) -> None:
         self.registry = Registry()
+        self.tasks = _StubTasks()
+        self.fake_motion = _StubMotion()
+
+
+class _StubTask:
+    task_id = "t-0001"
+    episode_id = "e-t-0001"
+    state = TaskState.RUNNING
+
+
+class _StubTasks:
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, float | None, str | None]] = []
+
+    def submit_move_distance(
+        self,
+        distance_m: float,
+        speed_mps: float | None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> _StubTask:
+        self.calls.append((distance_m, speed_mps, idempotency_key))
+        return _StubTask()
+
+
+class _StubMotion:
+    def __init__(self) -> None:
+        self.started: list[dict] = []
+
+    def start(self, **kwargs) -> None:
+        self.started.append(kwargs)
 
 
 def _ctx(body: dict) -> RouteContext:
@@ -268,6 +300,22 @@ def test_task_events_never_carry_goal_achieved(events):
             assert "goal_achieved" not in event["payload_fields"], event["type"]
 
 
+def test_task_events_project_episode_state_and_progress(events):
+    """GH-86：task.* 事件必须能投影成 TaskFeedback（episode_id/state/progress）。"""
+    registered = {event["type"]: event for event in events["events"]}
+    for name in (
+        "task.started",
+        "task.progress",
+        "task.completed",
+        "task.failed",
+        "task.cancelled",
+        "task.paused",
+        "task.resumed",
+        "task.pause_expired",
+    ):
+        assert {"episode_id", "state", "progress"} <= set(registered[name]["required_fields"]), name
+
+
 def test_stop_confirmation_is_machine_readable(events):
     stop = events["stop_confirmation"]
     assert stop["states"] == ["requested", "confirmed", "unknown"]
@@ -285,17 +333,16 @@ def test_stop_confirmation_is_machine_readable(events):
 
 
 # ---------------------------------------------------------------- 实现侧
-def test_task_submit_route_is_declared_but_unimplemented(spec):
+def test_task_submit_route_is_implemented_for_fake_motion(spec):
     routes = {route.operation_id: route for route in build_routes(debug=False)}
     route = routes["task_submit"]
     assert (route.method, route.template) == ("POST", "/v1/tasks")
     assert route.requires_approval is False
 
     capability = Registry().by_public_name("task_submit")
-    assert capability.implementation is Implementation.UNIMPLEMENTED
+    assert capability.implementation is Implementation.IMPLEMENTED
     assert capability.mcp_exclude is True
     assert capability.requires_approval is False
-    assert capability.unavailable_reason
 
     operation = spec["paths"]["/v1/tasks"]["post"]
     assert operation["operationId"] == route.operation_id
@@ -323,19 +370,29 @@ def test_task_submit_rejects_bad_parameters_before_unimplemented(body, fragment)
     assert fragment in excinfo.value.message
 
 
-def test_task_submit_valid_request_does_not_fabricate_task_id():
-    """能力未实现时只能是 503/E_UNAVAILABLE；不得返回临时 task_id。"""
-    with pytest.raises(RobotdError) as excinfo:
-        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15}))
-    assert excinfo.value.code is ErrorCode.UNAVAILABLE
-    assert "task_id" not in excinfo.value.to_public()["error"]
+def test_task_submit_valid_request_returns_only_the_executive_task_id():
+    """受理响应只能是 ``{task_id}``；动作由 fake Motion 接手，不夹带结论。"""
+    ctx = _ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15})
+    result = _h_task_submit(ctx)
+    assert result == {"task_id": "t-0001"}
+    assert ctx.app.tasks.calls == [(0.3, 0.15, None)]  # type: ignore[attr-defined]
+    assert ctx.app.fake_motion.started[0]["task_id"] == "t-0001"  # type: ignore[attr-defined]
 
 
 def test_task_submit_leaves_safety_envelope_to_runtime_guard():
     """量程未被契约冻结：远处/快速参数不在本轮以「越界」拒绝，由 #87 判定。"""
-    with pytest.raises(RobotdError) as excinfo:
-        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5}))
-    assert excinfo.value.code is ErrorCode.UNAVAILABLE
+    ctx = _ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5})
+    assert _h_task_submit(ctx) == {"task_id": "t-0001"}
+
+
+def test_task_submit_rejects_explicit_null_fields():
+    for body in (
+        {"action": "move_distance", "distance_m": None},
+        {"action": "move_distance", "distance_m": 0.3, "speed_mps": None},
+    ):
+        with pytest.raises(RobotdError) as excinfo:
+            _h_task_submit(_ctx(body))
+        assert excinfo.value.code is ErrorCode.VALIDATION
 
 
 def test_no_codex_device_primitives_or_robot_move(tools, spec):

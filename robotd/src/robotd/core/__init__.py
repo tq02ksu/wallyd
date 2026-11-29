@@ -29,6 +29,7 @@ from .types import (
     RobotTask,
     Task,
     TaskError,
+    TaskResult,
     TaskState,
     now_ms,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "ActionEpisode",
     "Task",
     "TaskError",
+    "TaskResult",
     "TaskState",
     "now_ms",
 ]

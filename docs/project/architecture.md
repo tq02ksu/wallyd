@@ -140,9 +140,10 @@ Implemented today:
 
 Not yet implemented or not validated:
 
-- action-style `submitTask(goal)` with planning/feedback (the `RobotTask` and
-  `ActionEpisode` records already live in the state store; the goal interface
-  and its projection do not);
+- real-hardware action execution for `submitTask(goal)`: #86 implements the
+  offline `move_distance` vertical slice with a fake Motion, ActionEpisode
+  projection, and `TaskResult`, but serial motion, planning, sensing, and
+  sensor-verified goal completion are not implemented;
 - migration of Safety Word and deterministic routing from agentd into robotd's
   audio boundary, with Safety Word independent of `speech.final`;
 - Runtime Guard (parameter/state/safety-envelope validation at the execution

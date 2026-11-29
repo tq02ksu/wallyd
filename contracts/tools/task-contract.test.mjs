@@ -602,6 +602,39 @@ check('task.completed 夹带 goal_achieved 被拒', () => {
   });
   if (problems.length === 0) throw new Error('goal_achieved accepted in task.completed');
 });
+check('task.completed 能投影为 TaskFeedback（episode_id/state/progress）', () => {
+  const payload = {
+    task_id: 't-1',
+    episode_id: 'ep-1',
+    capability: 'task_submit',
+    state: 'completed',
+    progress: 1,
+  };
+  const problems = payloadProblems(eventOf('task.completed').payload, payload);
+  if (problems.length) throw new Error(problems.join('; '));
+  const feedback = feedbackProblems({
+    task_id: payload.task_id,
+    episode_id: payload.episode_id,
+    state: payload.state,
+    progress: payload.progress,
+  });
+  if (feedback.length) throw new Error(feedback.join('; '));
+});
+check('task.completed 缺 episode_id / state / progress 被拒', () => {
+  for (const key of ['episode_id', 'state', 'progress']) {
+    const payload = {
+      task_id: 't-1',
+      episode_id: 'ep-1',
+      capability: 'task_submit',
+      state: 'completed',
+      progress: 1,
+    };
+    delete payload[key];
+    if (payloadProblems(eventOf('task.completed').payload, payload).length === 0) {
+      throw new Error(`missing ${key} accepted in task.completed`);
+    }
+  }
+});
 
 console.log('— 无 id 串口 stop 不产生板侧确认');
 const stopPolicy = events.stop_confirmation;

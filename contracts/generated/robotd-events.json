@@ -71,12 +71,17 @@
         "task_id",
         "episode_id",
         "capability",
-        "exclusivity"
+        "exclusivity",
+        "state",
+        "progress"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
         "capability",
-        "exclusivity"
+        "exclusivity",
+        "state",
+        "progress"
       ]
     },
     {
@@ -87,10 +92,13 @@
       "payload_fields": [
         "task_id",
         "episode_id",
+        "state",
         "progress"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
+        "state",
         "progress"
       ]
     },
@@ -102,11 +110,16 @@
       "payload_fields": [
         "task_id",
         "episode_id",
-        "capability"
+        "capability",
+        "state",
+        "progress"
       ],
       "required_fields": [
         "task_id",
-        "capability"
+        "episode_id",
+        "capability",
+        "state",
+        "progress"
       ]
     },
     {
@@ -118,12 +131,17 @@
         "task_id",
         "episode_id",
         "capability",
+        "state",
+        "progress",
         "error",
         "reason"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
         "capability",
+        "state",
+        "progress",
         "error"
       ]
     },
@@ -136,11 +154,16 @@
         "task_id",
         "episode_id",
         "capability",
+        "state",
+        "progress",
         "reason"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
         "capability",
+        "state",
+        "progress",
         "reason"
       ]
     },
@@ -153,11 +176,16 @@
         "task_id",
         "episode_id",
         "capability",
+        "state",
+        "progress",
         "pause_expires_at"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
         "capability",
+        "state",
+        "progress",
         "pause_expires_at"
       ]
     },
@@ -170,11 +198,16 @@
         "task_id",
         "episode_id",
         "capability",
+        "state",
+        "progress",
         "paused_ms"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
         "capability",
+        "state",
+        "progress",
         "paused_ms"
       ]
     },
@@ -186,10 +219,15 @@
       "payload_fields": [
         "task_id",
         "episode_id",
+        "state",
+        "progress",
         "announced"
       ],
       "required_fields": [
         "task_id",
+        "episode_id",
+        "state",
+        "progress",
         "announced"
       ]
     },

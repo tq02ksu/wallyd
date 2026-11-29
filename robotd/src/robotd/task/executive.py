@@ -17,16 +17,29 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ..core.errors import ErrorCode, RobotdError
 from ..core.kernel import EventKernel
 from ..core.state import RobotStateStore
-from ..core.types import ActionEpisode, Exclusivity, RobotTask, TaskError, TaskState
+from ..core.types import ActionEpisode, Exclusivity, RobotTask, TaskError, TaskResult, TaskState
 from ..interfaces.ports import BoardPort, Clock, SystemAnnouncer
 from ..motion.arbiter import ResourceArbiter
 
 log = logging.getLogger("robotd.task")
+
+#: 动作被中止但仍是「打断」而非内部故障的原因：任务按 cancelled 收尾，结果
+#: lifecycle 记 interrupted，保留事件里的稳定原因码。
+_MOTION_ABORT_CANCELLED = frozenset({"stop", "board_abort"})
+
+#: 动作中止里属于明确失败的原因 → 稳定错误码与公开说明。``motion.done`` 永远
+#: 不在这里：动作结束不是物理到位，也不是失败。
+_MOTION_ABORT_FAILURES: dict[str, tuple[ErrorCode, str]] = {
+    "timeout": (ErrorCode.TIMEOUT, "动作超时中止"),
+    "link_lost": (ErrorCode.LINK, "板侧链路丢失，动作中止"),
+    "fault": (ErrorCode.BOARD, "板侧报告动作故障"),
+    "internal": (ErrorCode.INTERNAL, "内部故障中止动作"),
+}
 
 
 def _timer_schedule(delay_ms: int, fn: Callable[[], None]) -> threading.Timer:
@@ -63,6 +76,8 @@ class TaskExecutive:
         self._pause_lock = threading.Lock()
         self._pause_timers: dict[str, tuple[int, Any]] = {}
         self._pause_token_seq = 0
+        #: 进程内幂等键：key → (参数签名, task_id)。不持久化（契约 D2）。
+        self._idempotency: dict[str, tuple[dict[str, Any], str]] = {}
 
     # ------------------------------------------------------------ 读
     def get(self, task_id: str) -> RobotTask:
@@ -71,10 +86,34 @@ class TaskExecutive:
     def list(self) -> list[RobotTask]:
         return self._kernel.read(lambda state: list(state.tasks.values()))
 
+    def public(self, task_id: str) -> dict[str, Any]:
+        """公开 Task 投影：权威记录 + 同一次读取里的 ActionEpisode / TaskResult。"""
+        return self._kernel.read(lambda state: self._task_public(state, self._require(state, task_id)))
+
+    def public_list(self) -> list[dict[str, Any]]:
+        return self._kernel.read(
+            lambda state: [self._task_public(state, task) for task in state.tasks.values()]
+        )
+
+    @staticmethod
+    def _task_public(state: RobotStateStore, task: RobotTask) -> dict[str, Any]:
+        return task.to_public(state.episodes.get(task.episode_id))
+
     # ------------------------------------------------------------ 受理
-    def submit(self, capability: str, exclusivity: Exclusivity) -> RobotTask:
-        """受理任务：准入 + 建任务/动作回合 + ``task.started``，一次原子提交。"""
+    def submit(
+        self,
+        capability: str,
+        exclusivity: Exclusivity,
+        *,
+        action: str | None = None,
+    ) -> RobotTask:
+        """受理任务：准入 + 建任务/动作回合 + ``task.started``，一次原子提交。
+
+        ``capability`` 是公开能力名（与 operationId 对应），``action`` 是这个任务
+        实际执行的动作名；不传时沿用 capability（语音等既有任务）。
+        """
         created: list[RobotTask] = []
+        episode_action = action or capability
 
         def plan(state: RobotStateStore) -> dict[str, Any]:
             state.next_task_seq += 1
@@ -91,18 +130,57 @@ class TaskExecutive:
             state.episodes[task.episode_id] = ActionEpisode(
                 episode_id=task.episode_id,
                 task_id=task_id,
-                action=capability,
+                action=episode_action,
             )
             state.project_tasks()
             created.append(task)
             return {
                 "task_id": task_id,
+                "episode_id": task.episode_id,
                 "capability": capability,
                 "exclusivity": exclusivity.value,
+                "state": task.state.value,
+                "progress": task.progress,
             }
 
-        self._kernel.commit("task.started", plan)
-        return created[0]
+        with self._lock:
+            self._kernel.commit("task.started", plan)
+            return created[0]
+
+    def submit_move_distance(
+        self,
+        distance_m: float,
+        speed_mps: float | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> RobotTask:
+        """``submitTask(move_distance)``：受理即建 RobotTask + ActionEpisode。
+
+        只负责受理与记录；动作由 fake Motion 驱动（本轮不接真机）。同一进程内的
+        ``Idempotency-Key`` 与相同参数返回同一个 ``task_id``，参数不同返回
+        ``409/E_STATE``；参数相等性包含 ``distance_m`` 与显式 ``speed_mps``。
+        """
+        signature: dict[str, Any] = {
+            "action": "move_distance",
+            "distance_m": float(distance_m),
+            "speed_mps": None if speed_mps is None else float(speed_mps),
+        }
+        with self._lock:
+            if idempotency_key:
+                previous = self._idempotency.get(idempotency_key)
+                if previous is not None:
+                    previous_signature, task_id = previous
+                    if previous_signature != signature:
+                        raise RobotdError(
+                            ErrorCode.STATE,
+                            "同一 Idempotency-Key 的参数不一致",
+                            {"idempotency_key": idempotency_key},
+                        )
+                    return self.get(task_id)
+            task = self.submit("task_submit", Exclusivity.MOTION, action="move_distance")
+            if idempotency_key:
+                self._idempotency[idempotency_key] = (signature, task.task_id)
+            return task
 
     # ------------------------------------------------------------ 进度
     def set_progress(self, task_id: str, progress: float, **extra: Any) -> None:
@@ -114,11 +192,128 @@ class TaskExecutive:
                     # 终态不可回转：晚到的进度事件不得把已完成任务改回 running/progress
                     return None
                 task.progress = max(0.0, min(1.0, float(progress)))
-                payload: dict[str, Any] = {"task_id": task_id, "progress": task.progress}
+                payload: dict[str, Any] = {
+                    "task_id": task_id,
+                    "episode_id": task.episode_id,
+                    "state": task.state.value,
+                    "progress": task.progress,
+                }
                 payload.update(extra)
                 return payload
 
             self._kernel.commit("task.progress", plan)
+
+    # ------------------------------------------------------------ 动作事实消费
+    def handle_motion_event(self, event_type: str, payload: Mapping[str, Any]) -> RobotTask | None:
+        """消费 fake Motion 的 ``motion.done`` / ``motion.aborted``。
+
+        事件本身只表达动作回合事实（内核里 ``no_state``），终态由这里在**一次**
+        提交里完成：先收尾 ActionEpisode，再推进 RobotTask 终态，最后投影
+        RobotState 并分配 ``event_seq``。已终态、非 running 或 episode 不匹配的
+        晚到事实直接忽略，不消耗序号、不发第二个终态事件。
+        """
+        if event_type == "motion.done":
+            return self._finish_from_motion(payload, aborted=False)
+        if event_type == "motion.aborted":
+            return self._finish_from_motion(payload, aborted=True)
+        raise ValueError(f"不是动作事实事件：{event_type!r}")
+
+    def _finish_from_motion(self, payload: Mapping[str, Any], *, aborted: bool) -> RobotTask | None:
+        task_id = payload.get("task_id")
+        episode_id = payload.get("episode_id")
+        if not isinstance(task_id, str) or not isinstance(episode_id, str):
+            log.warning("动作事实缺少 task_id/episode_id，忽略：%r", payload)
+            return None
+
+        if aborted:
+            state, result = self._abort_outcome(payload)
+            episode_outcome = "failed" if state is TaskState.FAILED else "interrupted"
+        else:
+            state = TaskState.COMPLETED
+            result = TaskResult(lifecycle="completed", goal_achieved=None, evidence="board_reported")
+            episode_outcome = "completed"
+
+        # 事件名用函数内字面量表：事件登记表门禁按源码枚举，变量无法被它看见。
+        event_map = {
+            TaskState.COMPLETED: "task.completed",
+            TaskState.FAILED: "task.failed",
+            TaskState.CANCELLED: "task.cancelled",
+        }
+
+        with self._lock:
+            finished: list[RobotTask] = []
+
+            def plan(staged: RobotStateStore) -> dict[str, Any] | None:
+                task = staged.tasks.get(task_id)
+                if task is None:
+                    return None
+                # first_terminal_wins + 只收尾 running：paused 不能被 motion.done 完成。
+                if task.terminal or task.state is not TaskState.RUNNING:
+                    return None
+                if task.episode_id != episode_id:
+                    return None
+                episode = staged.episodes.get(task.episode_id)
+                if episode is None or not episode.open:
+                    return None
+                task.state = state
+                task.finished_at = self._clock.now_ms()
+                task.progress = 1.0 if state is TaskState.COMPLETED else task.progress
+                task.result = result
+                task.error = result.error
+                task.reason = result.reason
+                task.pause_expires_at = None
+                task._paused_at_mono_ns = None
+                episode.close(episode_outcome, result.reason)
+                self._arbiter.release(staged, task)
+                staged.project_tasks()
+                finished.append(task)
+                # 事件 reason 用 task.* 契约的稳定枚举；动作原因保留在 TaskResult/Episode。
+                return self._finish_payload(
+                    task,
+                    state,
+                    error=result.error,
+                    reason=self._event_reason(state, result.reason),
+                )
+
+            self._kernel.commit(event_map[state], plan)
+            return finished[0] if finished else None
+
+    @staticmethod
+    def _event_reason(state: TaskState, motion_reason: str | None) -> str | None:
+        """把 ``motion.aborted.reason`` 映射到 ``task.*`` 事件的稳定原因码。"""
+        if state is TaskState.FAILED:
+            return {
+                "timeout": "timeout",
+                "link_lost": "lost_link",
+                "fault": "device_fault",
+                "internal": "internal",
+            }.get(motion_reason or "", "unspecified")
+        if state is TaskState.CANCELLED:
+            return "stop"
+        return None
+
+    @staticmethod
+    def _abort_outcome(payload: Mapping[str, Any]) -> tuple[TaskState, TaskResult]:
+        """``motion.aborted`` → 明确终态。未知原因按内部故障失败，绝不假成功。"""
+        reason = str(payload.get("reason") or "internal")
+        raw_evidence = payload.get("evidence")
+        evidence = raw_evidence if raw_evidence in {"board_reported", "unknown"} else "unknown"
+        if reason in _MOTION_ABORT_CANCELLED:
+            return TaskState.CANCELLED, TaskResult(
+                lifecycle="interrupted",
+                goal_achieved=None,
+                evidence=evidence,
+                reason=reason,
+            )
+        code, message = _MOTION_ABORT_FAILURES.get(reason, (ErrorCode.INTERNAL, "未知的动作中止原因"))
+        error = TaskError(code.value, message, {"motion_reason": reason})
+        return TaskState.FAILED, TaskResult(
+            lifecycle="failed",
+            goal_achieved=None,
+            evidence=evidence,
+            reason=reason,
+            error=error,
+        )
 
     # ------------------------------------------------------------ 私有
     def _link_ready(self) -> bool:
@@ -235,7 +430,10 @@ class TaskExecutive:
             result.append(task)
             return {
                 "task_id": task.task_id,
+                "episode_id": task.episode_id,
                 "capability": task.capability,
+                "state": task.state.value,
+                "progress": round(task.progress, 4),
                 "pause_expires_at": task.pause_expires_at,
             }
 
@@ -277,7 +475,10 @@ class TaskExecutive:
             result.append(task)
             return {
                 "task_id": task.task_id,
+                "episode_id": task.episode_id,
                 "capability": task.capability,
+                "state": task.state.value,
+                "progress": round(task.progress, 4),
                 "paused_ms": paused_ms,
             }
 
@@ -309,8 +510,16 @@ class TaskExecutive:
         *,
         error: TaskError | None = None,
         reason: str | None = None,
+        task_result: TaskResult | None = None,
+        episode_outcome: str | None = None,
     ) -> RobotTask:
-        """提交终态。**只提交一次**：已终结的任务重复调用直接返回原记录。"""
+        """提交终态。**只提交一次**：已终结的任务重复调用直接返回原记录。
+
+        ``task_result`` 用于动作事实给出的精确结论（例如 ``motion.done`` 的
+        ``board_reported``）；省略时按终态状态生成保守结果（goal 未知、证据
+        unknown）。ActionEpisode 的 outcome 默认与任务终态同名，动作中止可显式
+        传 ``interrupted``。
+        """
         if not state.terminal:
             raise ValueError("finish() 只接受终态")
         # 终态事件名在函数内用字面量表：契约门禁按源码枚举，模块级常量会让它看不见。
@@ -331,6 +540,11 @@ class TaskExecutive:
                 task.finished_at = self._clock.now_ms()
                 task.error = error
                 task.reason = reason
+                task.result = (
+                    task_result
+                    if task_result is not None
+                    else self._default_result(state, error=error, reason=reason)
+                )
                 # paused 的截止时间属于「这次暂停」，任务终结后必须清掉。
                 task.pause_expires_at = None
                 task._paused_at_mono_ns = None
@@ -339,13 +553,32 @@ class TaskExecutive:
                 self._arbiter.release(staged, task)
                 episode = staged.episodes.get(task.episode_id)
                 if episode is not None and episode.open:
-                    episode.close(state.value, reason)
+                    episode.close(episode_outcome or state.value, reason)
                 staged.project_tasks()
                 result.append(task)
                 return self._finish_payload(task, state, error=error, reason=reason)
 
             self._kernel.commit(event_map[state], plan)
             return result[0]
+
+    @staticmethod
+    def _default_result(
+        state: TaskState,
+        *,
+        error: TaskError | None,
+        reason: str | None,
+    ) -> TaskResult:
+        if state is TaskState.COMPLETED:
+            return TaskResult(lifecycle="completed", goal_achieved=None, evidence="unknown", reason=reason)
+        if state is TaskState.FAILED:
+            return TaskResult(
+                lifecycle="failed",
+                goal_achieved=None,
+                evidence="unknown",
+                reason=reason,
+                error=error,
+            )
+        return TaskResult(lifecycle="cancelled", goal_achieved=None, evidence="unknown", reason=reason)
 
     @staticmethod
     def _finish_payload(
@@ -355,7 +588,13 @@ class TaskExecutive:
         error: TaskError | None,
         reason: str | None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"task_id": task.task_id, "capability": task.capability}
+        payload: dict[str, Any] = {
+            "task_id": task.task_id,
+            "episode_id": task.episode_id,
+            "capability": task.capability,
+            "state": state.value,
+            "progress": round(task.progress, 4),
+        }
         if state is TaskState.FAILED:
             payload["error"] = (error or TaskError("E_INTERNAL", "未提供错误")).to_public()
             payload["reason"] = reason or "unspecified"
@@ -376,10 +615,18 @@ class TaskExecutive:
             if task.state is not TaskState.PAUSED:
                 return False
             try:
-                self._kernel.commit(
-                    "task.pause_expired",
-                    lambda _state: {"task_id": task_id, "announced": announced},
-                )
+
+                def expired_plan(staged: RobotStateStore) -> dict[str, Any]:
+                    current = staged.tasks.get(task_id)
+                    return {
+                        "task_id": task_id,
+                        "episode_id": current.episode_id if current is not None else task.episode_id,
+                        "state": current.state.value if current is not None else task.state.value,
+                        "progress": round(current.progress if current is not None else task.progress, 4),
+                        "announced": announced,
+                    }
+
+                self._kernel.commit("task.pause_expired", expired_plan)
             except Exception:  # noqa: BLE001 - 时间线缺一条也不许留下无上限的 paused
                 log.warning("暂停超时事件未能发出 %s（仍按 cancelled 收尾）", task_id, exc_info=True)
             self.finish(task_id, TaskState.CANCELLED, reason="pause_timeout")
