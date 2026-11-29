@@ -42,7 +42,7 @@ from ..core.announce import (
 )
 from ..core.errors import ErrorCode, RobotdError, wrap_unexpected
 from ..safety import StopCause, is_valid_cause
-from ..core.types import Exclusivity, TaskState
+from ..core.types import Exclusivity
 from . import events as events_api
 from .ws import WsProtocolError, parse_handshake
 
@@ -356,22 +356,9 @@ def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
     key = _idempotency_key(ctx)
 
     def run(_cap: Any) -> dict[str, Any]:
-        motion = ctx.app.fake_motion
-        if motion is None:
-            raise RobotdError(
-                ErrorCode.UNAVAILABLE,
-                "move_distance 需要 fake Motion（仅 --sim）；未接真机运动适配",
-                {"capability": "task.submit"},
-            )
+        # 受理与首次动作启动都在 Task Executive 的任务锁内完成：handler 不再
+        # 在锁外检查 state 或调用 motion.start（否则取消/停止可以插进两步之间）。
         task = ctx.app.tasks.submit_move_distance(distance, speed, idempotency_key=key)
-        if task.state is TaskState.RUNNING:
-            motion.start(
-                task_id=task.task_id,
-                episode_id=task.episode_id,
-                action="move_distance",
-                distance_m=distance,
-                speed_mps=speed,
-            )
         return {"task_id": task.task_id}
 
     return _call_capability(ctx.app, "task.submit", run)

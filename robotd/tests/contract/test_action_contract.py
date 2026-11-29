@@ -434,12 +434,14 @@ def test_task_submit_rejects_bad_parameters_before_unimplemented(body, fragment)
 
 
 def test_task_submit_valid_request_returns_only_the_executive_task_id():
-    """受理响应只能是 ``{task_id}``；动作由 fake Motion 接手，不夹带结论。"""
+    """受理响应只能是 ``{task_id}``；动作启动归 Task Executive，handler 只转交。"""
     ctx = _ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15})
     result = _h_task_submit(ctx)
     assert result == {"task_id": "t-0001"}
     assert ctx.app.tasks.calls == [(0.3, 0.15, None)]  # type: ignore[attr-defined]
-    assert ctx.app.fake_motion.started[0]["task_id"] == "t-0001"  # type: ignore[attr-defined]
+    # 受理与首次 start 是 Task Executive 内的原子转移（GH-86），handler 不再
+    # 在锁外调用 motion.start；纵向链由 tests/integration/test_task_move_vertical.py 覆盖。
+    assert ctx.app.fake_motion.started == []  # type: ignore[attr-defined]
 
 
 def test_task_submit_leaves_safety_envelope_to_runtime_guard():

@@ -5,7 +5,8 @@
 
 - ``start(...)`` 记住当前动作回合；
 - ``complete()`` 先发出 ``motion.done`` 事实，再交给 Task Executive 收尾；
-- ``abort(reason, evidence)`` 发出 ``motion.aborted`` 事实。
+- ``abort(reason, evidence)`` 发出 ``motion.aborted`` 事实；
+- ``cancel(task_id)`` 只丢弃「进行中」标记（终态清理），不产生事实、不是物理停止。
 
 事实事件本身不修改任务状态（``no_state``）；终态由 Task Executive 在消费事实
 后的单次提交里落账。这样「动作结束」和「任务终态」不会混在一个状态层。
@@ -44,7 +45,13 @@ class FakeMotion:
         self._emit = emit
         self._on_motion_event = on_motion_event
         self._lock = threading.Lock()
-        self._active: dict[str, _ActiveMove] = {}
+        #: task_id → 最近一次 start 的动作回合；终态后仍保留一份，供「晚到事实」
+        #: 重放（Task Executive 会忽略已终态任务的事实）。它不代表动作还在进行。
+        self._moves: dict[str, _ActiveMove] = {}
+        #: 仍在进行的动作回合；``active()`` 与无 task_id 的 complete/abort 只看它。
+        self._active: set[str] = set()
+        #: ``start`` 调用历史：测试用它证明受理/幂等重放只启动一次动作。
+        self.started: list[dict[str, Any]] = []
 
     def start(
         self,
@@ -56,17 +63,39 @@ class FakeMotion:
         speed_mps: float | None = None,
     ) -> None:
         with self._lock:
-            self._active[task_id] = _ActiveMove(
+            move = _ActiveMove(
                 task_id=task_id,
                 episode_id=episode_id,
                 action=action,
                 distance_m=float(distance_m),
                 speed_mps=None if speed_mps is None else float(speed_mps),
             )
+            self._moves[task_id] = move
+            self._active.add(task_id)
+            self.started.append(
+                {
+                    "task_id": move.task_id,
+                    "episode_id": move.episode_id,
+                    "action": move.action,
+                    "distance_m": move.distance_m,
+                    "speed_mps": move.speed_mps,
+                }
+            )
+
+    def cancel(self, task_id: str) -> None:
+        """丢弃动作回合的「进行中」标记；保留历史供晚到事实重放。幂等。
+
+        仅清理进程内 fake 记录，**不是**物理停止：没有板侧下发，也不产生
+        ``motion.aborted`` 事实。
+        """
+        with self._lock:
+            self._active.discard(task_id)
 
     def complete(self, task_id: str | None = None) -> dict[str, Any]:
         """发出 ``motion.done`` 事实。重复调用由 Task Executive 幂等忽略。"""
         move = self._pick(task_id)
+        with self._lock:
+            self._active.discard(move.task_id)
         payload: dict[str, Any] = {
             "task_id": move.task_id,
             "episode_id": move.episode_id,
@@ -86,6 +115,8 @@ class FakeMotion:
     ) -> dict[str, Any]:
         """发出 ``motion.aborted`` 事实；原因决定明确终态，不产生成功结论。"""
         move = self._pick(task_id)
+        with self._lock:
+            self._active.discard(move.task_id)
         payload: dict[str, Any] = {
             "task_id": move.task_id,
             "episode_id": move.episode_id,
@@ -107,18 +138,19 @@ class FakeMotion:
                     "distance_m": move.distance_m,
                     "speed_mps": move.speed_mps,
                 }
-                for move in self._active.values()
+                for task_id, move in self._moves.items()
+                if task_id in self._active
             ]
 
     def _pick(self, task_id: str | None) -> _ActiveMove:
         with self._lock:
             if task_id is not None:
-                move = self._active.get(task_id)
+                move = self._moves.get(task_id)
                 if move is None:
                     raise KeyError(f"fake Motion 没有任务 {task_id} 的动作")
                 return move
             if len(self._active) == 1:
-                return next(iter(self._active.values()))
+                return self._moves[next(iter(self._active))]
             if not self._active:
                 raise KeyError("fake Motion 没有活动动作")
             raise KeyError("fake Motion 有多个活动动作；请显式传 task_id")

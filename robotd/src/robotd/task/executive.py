@@ -23,7 +23,7 @@ from ..core.errors import ErrorCode, RobotdError
 from ..core.kernel import EventKernel
 from ..core.state import RobotStateStore
 from ..core.types import ActionEpisode, Exclusivity, RobotTask, TaskError, TaskResult, TaskState
-from ..interfaces.ports import BoardPort, Clock, SystemAnnouncer
+from ..interfaces.ports import BoardPort, Clock, MotionEpisodePort, SystemAnnouncer
 from ..motion.arbiter import ResourceArbiter
 
 log = logging.getLogger("robotd.task")
@@ -147,6 +147,7 @@ class TaskExecutive:
         *,
         clock: Clock,
         board: Callable[[], BoardPort | None],
+        motion: Callable[[], MotionEpisodePort | None] | None = None,
         pause_max_seconds: float = 120.0,
         schedule: Callable[[int, Callable[[], None]], Any] | None = None,
         announcer: SystemAnnouncer | None = None,
@@ -155,6 +156,7 @@ class TaskExecutive:
         self._arbiter = arbiter
         self._clock = clock
         self._board = board
+        self._motion = motion
         self._pause_max_seconds = float(pause_max_seconds)
         self._schedule = schedule or _timer_schedule
         self._announcer = announcer
@@ -263,10 +265,30 @@ class TaskExecutive:
                             "同一 Idempotency-Key 的参数不一致",
                             {"idempotency_key": idempotency_key},
                         )
+                    # 幂等重放：任务可能仍在 running，但动作已经启动过，不能再次 start。
                     return self.get(task_id)
+            motion = self._motion_port()
+            if motion is None:
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "move_distance 需要 fake Motion（仅 --sim）；未接真机运动适配",
+                    {"capability": "task.submit"},
+                )
             task = self.submit("task_submit", Exclusivity.MOTION, action="move_distance")
             if idempotency_key:
                 self._idempotency[idempotency_key] = (signature, task.task_id)
+            # 受理与首次动作启动在同一把任务锁内：取消/停止只能排在 start 之后，
+            # 不存在「任务已 cancelled/safety.stopped，handler 仍启动动作」的窗口。
+            motion.start(
+                task_id=task.task_id,
+                episode_id=task.episode_id,
+                action="move_distance",
+                distance_m=float(distance_m),
+                speed_mps=None if speed_mps is None else float(speed_mps),
+            )
+            if task.terminal:
+                # start 内联触发了终态（例如同线程安全停止）：丢弃刚登记的动作回合。
+                motion.cancel(task.task_id)
             return task
 
     # ------------------------------------------------------------ 进度
@@ -362,6 +384,7 @@ class TaskExecutive:
                 )
 
             self._kernel.commit(event_map[state], plan)
+            self._discard_motion_episode(task_id)
             return finished[0] if finished else None
 
     @staticmethod
@@ -390,6 +413,15 @@ class TaskExecutive:
         if task is None:
             raise RobotdError(ErrorCode.NO_TASK, f"无此任务 {task_id}")
         return task
+
+    def _motion_port(self) -> MotionEpisodePort | None:
+        return self._motion() if self._motion is not None else None
+
+    def _discard_motion_episode(self, task_id: str) -> None:
+        """终态提交后丢弃本地动作回合记录（fake-only，不是物理停止声明）。"""
+        motion = self._motion_port()
+        if motion is not None:
+            motion.cancel(task_id)
 
     # ------------------------------------------------------------ 暂停 / 恢复
     def pause(self, task_id: str) -> RobotTask:
@@ -632,6 +664,7 @@ class TaskExecutive:
                 return self._finish_payload(task, state, error=error, reason=reason)
 
             self._kernel.commit(event_map[state], plan)
+            self._discard_motion_episode(task_id)
             return result[0]
 
     @staticmethod

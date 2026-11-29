@@ -111,6 +111,9 @@ class App:
             self.motion,
             clock=self.clock,
             board=lambda: self.board,
+            # 受理与首次 start 由 Task Executive 在任务锁内完成（GH-86）；这里只
+            # 提供端口，fake Motion 在下方装配，真机适配属于 #89。
+            motion=lambda: self.fake_motion,
             pause_max_seconds=config.pause_max_seconds,
             schedule=schedule,
             announcer=self,
