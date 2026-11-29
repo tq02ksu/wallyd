@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import socket
 import threading
@@ -288,6 +289,48 @@ def _stop_result_or_timeout(result: dict[str, Any]) -> dict[str, Any]:
 def _h_task_get(ctx: RouteContext) -> dict[str, Any]:
     task_id = ctx.params["task_id"]
     return _call_capability(ctx.app, "task.get", lambda _cap: ctx.app.tasks.get(task_id).to_public())
+
+
+def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
+    """``task_submit``（GH-85 契约先行）。
+
+    本轮只做契约级参数检查：缺单位、越界、未知 action 必须给出 400，而不是让
+    「未实现」的 503 掩盖调用方写错了字段。真正的受理（返回 TaskHandle、建
+    RobotTask/ActionEpisode）由 #86 的 Task Executive 实现；能力未实现前
+    ``_call_capability`` 统一返回 503/E_UNAVAILABLE，**不伪造 task_id**。
+    """
+    body = ctx.body
+    if "distance" in body:
+        raise RobotdError(
+            ErrorCode.VALIDATION,
+            "字段 distance 没有单位；距离必须用 distance_m（米）",
+            {"allowed": ["action", "distance_m", "speed_mps"]},
+        )
+    _reject_unknown(body, {"action", "distance_m", "speed_mps"})
+    if body.get("action") != "move_distance":
+        raise RobotdError(ErrorCode.VALIDATION, "字段 action 目前只能是 move_distance")
+    distance = _optional_number(body, "distance_m")
+    if distance is None:
+        raise RobotdError(
+            ErrorCode.VALIDATION,
+            "缺少 distance_m（米）；不接受无单位的 distance",
+            {"allowed": ["action", "distance_m", "speed_mps"]},
+        )
+    if not math.isfinite(distance) or distance == 0.0:
+        raise RobotdError(
+            ErrorCode.VALIDATION,
+            "distance_m 必须是有限且不为 0 的米制位移（正=前进，负=后退）",
+            {"unit": "m", "nonzero": True},
+        )
+    # 量程/缺省速度留给 #87 Runtime Guard：契约只冻结单位、方向与非零。
+    speed = _optional_number(body, "speed_mps")
+    if speed is not None and (not math.isfinite(speed) or speed <= 0):
+        raise RobotdError(
+            ErrorCode.VALIDATION,
+            "speed_mps 必须是大于 0 的速度大小（方向由 distance_m 的符号决定）",
+            {"unit": "m/s", "exclusive_minimum": 0},
+        )
+    return _call_capability(ctx.app, "task.submit", lambda _cap: {})
 
 
 def _h_task_cancel(ctx: RouteContext) -> dict[str, Any]:
@@ -641,6 +684,8 @@ def build_routes(*, debug: bool) -> list[Route]:
         Route("GET", "/v1/robot/state", _h_state, operation_id="robot_state"),
         Route("POST", "/v1/robot/stop", _h_stop, operation_id="robot_stop"),
         Route("GET", "/v1/tasks", _h_tasks_list, operation_id="task_list"),
+        # GH-85：submitTask(move_distance) 的契约入口。能力未实现 → 503/E_UNAVAILABLE。
+        Route("POST", "/v1/tasks", _h_task_submit, operation_id="task_submit"),
         Route("GET", "/v1/tasks/{task_id}", _h_task_get, operation_id="task_get"),
         Route("DELETE", "/v1/tasks/{task_id}", _h_task_cancel, operation_id="task_cancel"),
         # GH-48：暂停/恢复挂在任务资源下；都不需要审批（没有改变已确认参数）。

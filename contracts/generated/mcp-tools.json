@@ -52,11 +52,13 @@
       "properties": {
         "steps_per_m": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "minimum": 0,
+          "x-positive": true
         },
         "wheelbase_mm": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "minimum": 0,
+          "x-positive": true
         },
         "persist": {
           "type": "boolean",

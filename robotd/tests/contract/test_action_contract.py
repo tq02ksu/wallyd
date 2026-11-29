@@ -1,0 +1,351 @@
+"""GH-85 契约门禁：submitTask(move_distance)、ActionEpisode、TaskResult。
+
+读的是 ``contracts/generated/*.json``（已由 ``npm run contract:check`` 证明与源一致），
+所以本测试不依赖 PyYAML，也不在 CI 里跑 Node。
+
+Node 侧 ``contracts/tools/task-contract.test.mjs`` 用 openapi-backend 校验实例；
+这里补「Python 实现 == 契约」：路由/能力/未实现语义，以及两侧都读同一份策略。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from robotd.api.http import RouteContext, _h_task_submit, build_routes
+from robotd.capabilities import Implementation, Registry
+from robotd.core.errors import ErrorCode, RobotdError
+
+CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
+
+
+def load(name: str) -> dict:
+    path = CONTRACTS / "generated" / name
+    assert path.exists(), f"缺生成物 {path}；先跑 npm run contract:generate"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_source() -> dict:
+    return json.loads((CONTRACTS / "events.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def spec() -> dict:
+    return load("openapi.json")
+
+
+@pytest.fixture(scope="module")
+def events() -> dict:
+    return load("robotd-events.json")
+
+
+@pytest.fixture(scope="module")
+def tools() -> list[dict]:
+    return load("mcp-tools.json")
+
+
+def schema_of(spec: dict, node: dict) -> dict:
+    ref = node.get("$ref")
+    if ref:
+        return spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+    return node
+
+
+class _FakeApp:
+    def __init__(self) -> None:
+        self.registry = Registry()
+
+
+def _ctx(body: dict) -> RouteContext:
+    return RouteContext(
+        app=_FakeApp(),  # type: ignore[arg-type]
+        method="POST",
+        path="/v1/tasks",
+        query={},
+        params={},
+        body=body,
+        handler=None,  # type: ignore[arg-type]
+    )
+
+
+# ---------------------------------------------------------------- 操作面
+def test_submit_operation_is_declared_and_curated(spec):
+    operation = spec["paths"]["/v1/tasks"]["post"]
+    assert operation["operationId"] == "task_submit"
+    # 实现前不进 Codex 工具面：契约必须显式排除，而不是靠调用方自觉。
+    assert operation.get("x-mcp-exclude") is True
+    assert operation.get("x-requires-approval") in (None, False)
+    body_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    assert body_ref.endswith("/TaskSubmitRequest")
+    ok_ref = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+    assert ok_ref.endswith("/TaskHandle")
+
+
+def test_move_distance_requires_si_units(spec):
+    request = spec["components"]["schemas"]["TaskSubmitRequest"]
+    variants = request["oneOf"]
+    assert len(variants) == 1
+    move = schema_of(spec, variants[0])
+    assert move["additionalProperties"] is False
+    assert {"action", "distance_m"} <= set(move["required"])
+    assert "distance" not in move["properties"], "不得声明无单位的 distance"
+    distance = move["properties"]["distance_m"]
+    speed = move["properties"]["speed_mps"]
+    assert distance["x-unit"] == "m"
+    assert speed["x-unit"] == "m/s"
+    assert move["x-units"] == {"distance_m": "m", "speed_mps": "m/s"}
+    assert distance["x-nonzero"] is True
+    # review on #85：没有一手依据的量程/缺省速度不得冻结；留给 #87 Runtime Guard。
+    for key in ("minimum", "maximum", "x-min-abs", "default"):
+        assert key not in distance, f"distance_m 不得声明没有一手依据的 {key}"
+    for key in ("maximum", "default", "exclusiveMinimum", "exclusiveMaximum"):
+        assert key not in speed, f"speed_mps 不得声明没有一手依据的 {key}"
+    # OAS 3.0 的 exclusiveMinimum 只能是布尔且必须与 minimum 成对；数值写法不是有效
+    # 3.0，布尔写法又会让本仓库的 draft-07 meta-schema 判文档无效。严格 >0 用扩展
+    # x-positive 声明，由 handler（下方参数负例）与契约测试执行。
+    assert speed["x-positive"] is True
+    assert speed["minimum"] == 0
+    # speed_mps 可省略；缺省值尚未定案，必须显式交给 #87，而不是让实现各自决定。
+    assert move["x-default-policy"] == {"speed_mps": "deferred_to_runtime_guard"}
+    assert move["properties"]["action"]["enum"] == ["move_distance"]
+
+
+_SUBSCHEMA_SINGLE = ("items", "additionalProperties", "additionalItems", "not")
+_SUBSCHEMA_LIST = ("allOf", "anyOf", "oneOf")
+_SUBSCHEMA_MAP = ("properties", "patternProperties")
+
+
+def _walk_schema(node: object, path: str, problems: list[str]) -> None:
+    """按 OAS 3.0/draft-04 检查排他上下界；与 contracts/tools/oas30.mjs 同规则。"""
+    if not isinstance(node, dict):
+        return
+    for key, pair in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+        if key not in node:
+            continue
+        value = node[key]
+        if not isinstance(value, bool):
+            problems.append(f"{path}/{key} 必须是 boolean（OAS 3.0/draft-04），实际 {value!r}")
+        elif isinstance(node.get(pair), bool) or not isinstance(node.get(pair), (int, float)):
+            problems.append(f"{path}/{key} 需要同时声明数值型 {pair}")
+    for key in _SUBSCHEMA_SINGLE:
+        _walk_schema(node.get(key), f"{path}/{key}", problems)
+    for key in _SUBSCHEMA_LIST:
+        for i, sub in enumerate(node.get(key) or []):
+            _walk_schema(sub, f"{path}/{key}[{i}]", problems)
+    for key in _SUBSCHEMA_MAP:
+        for name, sub in (node.get(key) or {}).items():
+            _walk_schema(sub, f"{path}/{key}/{name}", problems)
+
+
+def _schema_roots(doc: dict) -> list[tuple[str, dict]]:
+    roots: list[tuple[str, dict]] = []
+
+    def collect(node: object, path: str) -> None:
+        if isinstance(node, list):
+            for i, sub in enumerate(node):
+                collect(sub, f"{path}[{i}]")
+            return
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if key == "schema" and isinstance(value, dict):
+                roots.append((f"{path}/{key}", value))
+            elif key == "schemas" and path.endswith("/components"):
+                for name, sub in (value or {}).items():
+                    roots.append((f"{path}/{key}/{name}", sub))
+            collect(value, f"{path}/{key}")
+
+    collect(doc, "#")
+    return roots
+
+
+def test_oas30_exclusive_bounds_are_compliant(spec):
+    """数值型 exclusiveMinimum 能通过 openapi-backend 的 draft-07 meta-schema，
+    却不是有效 OAS 3.0；独立门禁拒绝它，CalibrationUpdate 也没有例外。"""
+    assert re.match(r"^3\.0\.\d+$", spec["openapi"]), spec["openapi"]
+    problems: list[str] = []
+    for path, root in _schema_roots(spec):
+        _walk_schema(root, path, problems)
+    assert problems == [], problems
+    calib = spec["components"]["schemas"]["CalibrationUpdate"]["properties"]
+    for field in ("steps_per_m", "wheelbase_mm"):
+        assert "exclusiveMinimum" not in calib[field]
+        assert calib[field]["x-positive"] is True
+        assert calib[field]["minimum"] == 0
+
+
+def test_task_handle_is_only_a_reference(spec):
+    handle = spec["components"]["schemas"]["TaskHandle"]
+    assert handle["additionalProperties"] is False
+    assert set(handle["required"]) == {"task_id"}
+    assert set(handle["properties"]) == {"task_id"}
+    # 引用不能携带终态结论；Task 投影才有可选的 episode/result。
+    task = spec["components"]["schemas"]["Task"]
+    assert "episode" in task["properties"]
+    assert "result" in task["properties"]
+
+
+def test_task_feedback_projects_lifecycle_not_result(spec):
+    """TaskFeedback 只报状态/进度；达成结论与证据等级只在 TaskResult。"""
+    feedback = spec["components"]["schemas"]["TaskFeedback"]
+    assert feedback["additionalProperties"] is False
+    assert set(feedback["required"]) == {"task_id", "state", "progress"}
+    for banned in ("goal_achieved", "evidence", "lifecycle", "result"):
+        assert banned not in feedback["properties"]
+    assert feedback["properties"]["state"]["$ref"].endswith("/TaskState")
+
+
+def test_action_episode_can_be_open_or_closed(spec):
+    """ActionEpisode 的 open 状态必须可表达；它不是 TaskResult 的别名。"""
+    episode = spec["components"]["schemas"]["ActionEpisode"]
+    assert episode["additionalProperties"] is False
+    assert {"episode_id", "task_id", "action", "started_at"} <= set(episode["required"])
+    assert "goal_achieved" not in episode["properties"]
+    assert episode["properties"]["finished_at"]["nullable"] is True
+    outcome = episode["properties"]["outcome"]
+    assert outcome["nullable"] is True
+    # null 必须显式在 enum 里：OAS 3.0 的 nullable 不会自动扩展 enum。
+    assert outcome["enum"] == ["completed", "failed", "cancelled", "interrupted", None]
+
+
+def test_task_result_separates_lifecycle_goal_and_evidence(spec):
+    result = spec["components"]["schemas"]["TaskResult"]
+    assert {"lifecycle", "goal_achieved", "evidence"} <= set(result["required"])
+    assert schema_of(spec, result["properties"]["lifecycle"])["enum"] == [
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+    ]
+    evidence = schema_of(spec, result["properties"]["evidence"])["enum"]
+    assert evidence == ["unknown", "board_reported", "sensor_verified"]
+    goal = result["properties"]["goal_achieved"]
+    assert goal["type"] == "boolean" and goal["nullable"] is True
+
+    policy = result["x-task-result-policy"]
+    assert policy["invariants"] == [
+        "non_null_goal_achieved_requires_sensor_verified",
+        "non_completed_lifecycle_requires_goal_achieved_null",
+        "board_reported_is_not_goal_achieved",
+    ]
+    assert policy["goal_achieved_non_null_requires"]["evidence"] == "sensor_verified"
+    assert policy["goal_achieved_must_be_null_for"] == ["failed", "cancelled", "interrupted"]
+    assert policy["evidence_order"] == ["unknown", "board_reported", "sensor_verified"]
+    assert policy["motion_done_implies"] == {
+        "applies_when_state_in": ["running"],
+        "lifecycle": "completed",
+        "goal_achieved": None,
+        "evidence": "board_reported",
+    }
+    assert policy["terminal_arbitration"] == {
+        "rule": "first_terminal_wins",
+        "terminal_states": ["completed", "failed", "cancelled"],
+        "late_motion_done": "ignored",
+        "late_motion_aborted": "ignored",
+    }
+
+
+def test_motion_done_cannot_imply_goal_achieved(events):
+    registered = {event["type"]: event for event in events["events"]}
+    done = registered["motion.done"]
+    assert "goal_achieved" not in done["payload_fields"]
+    assert {"task_id", "episode_id", "action", "evidence"} <= set(done["required_fields"])
+    source = next(e for e in load_source()["events"] if e["type"] == "motion.done")
+    assert source["payload"]["evidence"]["enum"] == ["board_reported"]
+    assert "goal_achieved" not in source["payload"]
+
+    aborted = next(e for e in load_source()["events"] if e["type"] == "motion.aborted")
+    assert "goal_achieved" not in aborted["payload"]
+    assert "sensor_verified" not in aborted["payload"]["evidence"]["enum"]
+
+
+def test_task_events_never_carry_goal_achieved(events):
+    for event in events["events"]:
+        if event["type"].startswith("task."):
+            assert "goal_achieved" not in event["payload_fields"], event["type"]
+
+
+def test_stop_confirmation_is_machine_readable(events):
+    stop = events["stop_confirmation"]
+    assert stop["states"] == ["requested", "confirmed", "unknown"]
+    assert stop["confirmed_requires"] == "board_stop_reply_with_matching_request_id"
+    assert stop["write_success_is"] == "requested"
+    assert stop["unaddressed_stop"]["request_has_id"] is False
+    assert stop["unaddressed_stop"]["max_state"] == "unknown"
+    assert "confirmed" not in stop["unaddressed_stop"]["allowed_states"]
+
+    requested = next(e for e in events["events"] if e["type"] == "safety.stop_requested")
+    source_requested = next(e for e in load_source()["events"] if e["type"] == "safety.stop_requested")
+    assert stop["states"] == source_requested["payload"]["state"]["enum"]
+    # 关联字段必须登记，否则安全停止无法回到 ActionEpisode 时间线。
+    assert "episode_id" in requested["payload_fields"]
+
+
+# ---------------------------------------------------------------- 实现侧
+def test_task_submit_route_is_declared_but_unimplemented(spec):
+    routes = {route.operation_id: route for route in build_routes(debug=False)}
+    route = routes["task_submit"]
+    assert (route.method, route.template) == ("POST", "/v1/tasks")
+    assert route.requires_approval is False
+
+    capability = Registry().by_public_name("task_submit")
+    assert capability.implementation is Implementation.UNIMPLEMENTED
+    assert capability.mcp_exclude is True
+    assert capability.requires_approval is False
+    assert capability.unavailable_reason
+
+    operation = spec["paths"]["/v1/tasks"]["post"]
+    assert operation["operationId"] == route.operation_id
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        ({"action": "move_distance", "distance": 0.3}, "distance_m"),
+        ({"action": "move_distance"}, "distance_m"),
+        ({"action": "move_distance", "distance_m": "0.3"}, "distance_m"),
+        ({"action": "move_distance", "distance_m": 0}, "distance_m"),
+        ({"action": "move_distance", "distance_m": float("inf")}, "distance_m"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0}, "speed_mps"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": -0.15}, "speed_mps"),
+        ({"action": "move_distance", "distance_m": 0.3, "speed_mps": float("inf")}, "speed_mps"),
+        ({"action": "robot_move", "distance_m": 0.3}, "action"),
+        ({"action": "move_distance", "distance_m": 0.3, "extra": 1}, "extra"),
+    ],
+)
+def test_task_submit_rejects_bad_parameters_before_unimplemented(body, fragment):
+    with pytest.raises(RobotdError) as excinfo:
+        _h_task_submit(_ctx(body))
+    assert excinfo.value.code is ErrorCode.VALIDATION
+    assert fragment in excinfo.value.message
+
+
+def test_task_submit_valid_request_does_not_fabricate_task_id():
+    """能力未实现时只能是 503/E_UNAVAILABLE；不得返回临时 task_id。"""
+    with pytest.raises(RobotdError) as excinfo:
+        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15}))
+    assert excinfo.value.code is ErrorCode.UNAVAILABLE
+    assert "task_id" not in excinfo.value.to_public()["error"]
+
+
+def test_task_submit_leaves_safety_envelope_to_runtime_guard():
+    """量程未被契约冻结：远处/快速参数不在本轮以「越界」拒绝，由 #87 判定。"""
+    with pytest.raises(RobotdError) as excinfo:
+        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5}))
+    assert excinfo.value.code is ErrorCode.UNAVAILABLE
+
+
+def test_no_codex_device_primitives_or_robot_move(tools, spec):
+    names = {tool["name"] for tool in tools}
+    assert "task_submit" not in names
+    assert not any("robot_move" in name or "move_distance" in name for name in names)
+    operations = {
+        operation.get("operationId")
+        for item in spec["paths"].values()
+        for operation in item.values()
+        if isinstance(operation, dict)
+    }
+    assert "robot_move" not in operations
