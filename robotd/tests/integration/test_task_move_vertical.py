@@ -317,11 +317,11 @@ def test_idempotency_key_reuses_task_and_rejects_different_parameters():
 
 @pytest.mark.parametrize("terminal", ["delete", "safety_stop"])
 def test_cancel_completing_inside_first_start_leaves_no_active_motion(terminal):
-    """受理与首次 start 同一临界区：取消/安全停止可以终结任务，动作不回填。
+    """受理 + gate 创建与首次 start 分离：取消/安全停止可以终结任务，动作不回填。
 
-    ``start`` 在 Task Executive 的任务锁内执行；这里在 start 返回前（同一线程、
-    同一把可重入锁）完成 DELETE 取消或安全停止，模拟「取消先完成、start 再放行」。
-    终态必须保持 cancelled，fake Motion 不能留下活动动作，也不能在终态后再次 start。
+    GH-87 后 ``start`` 在任务锁外执行，但 gate 仍绑定受理时的 safety epoch。这里在
+    start 返回前（同一线程）完成 DELETE 取消或安全停止，模拟「取消先完成、start
+    再放行」：终态必须保持 cancelled，fake Motion 不能留下活动动作。
     """
     app = make_app()
     real_start = app.fake_motion.start
@@ -362,54 +362,54 @@ def test_cancel_completing_inside_first_start_leaves_no_active_motion(terminal):
     app.shutdown()
 
 
-def test_delete_cannot_interleave_between_accept_and_first_start():
-    """原缺口回归：DELETE 不能插进「task.started 已提交」和「motion.start」之间。
+def test_blocking_first_start_does_not_starve_stop_and_writes_no_frame():
+    """GH-87 lock-scoped start：阻塞的首次 start 不能饿死取消/安全停止。
 
-    受理与首次 start 在同一把任务锁内；另一个连接线程发起的取消必须等 start
-    完成后才执行，随后把刚启动的动作回合清掉，不能出现「任务已取消但 fake
-    Motion 仍有活动动作」。
+    GH-86 的语义是「取消必须等 start 完成」；GH-87 把首次 start 移出任务锁，
+    只把「受理 + gate 创建」放在锁内。因此 start 阻塞时安全停止必须能立即提交；
+    放行后，已撤销的 gate 不得再写任何运动帧。
     """
     app = make_app()
     real_start = app.fake_motion.start
     entered = threading.Event()
     release = threading.Event()
-    cancel_done = threading.Event()
-    submitted: dict[str, str] = {}
+    stop_done = threading.Event()
 
-    def gated_start(**kwargs: Any) -> None:
+    def blocking_start(**kwargs: Any) -> None:
         entered.set()
         assert release.wait(5), "测试未放行首次 start"
         real_start(**kwargs)
 
-    app.fake_motion.start = gated_start  # type: ignore[method-assign]
+    app.fake_motion.start = blocking_start  # type: ignore[method-assign]
 
     def submit_thread() -> None:
-        submitted["task_id"] = submit_move(app)
+        submit_move(app)
 
     submitter = threading.Thread(target=submit_thread, daemon=True)
     submitter.start()
-    assert entered.wait(5), "首次 start 未进入临界区"
-    # 此刻 task.started 已提交、start 正在锁内等待；取消线程必须被同一把锁挡住。
-    task_id = submitted.get("task_id") or app.tasks.list()[0].task_id
+    assert entered.wait(5), "首次 start 未进入"
+    task_id = app.tasks.list()[0].task_id
 
-    def cancel_thread() -> None:
-        _h_task_cancel(_task_ctx(app, task_id, method="DELETE"))
-        cancel_done.set()
+    def stop_thread() -> None:
+        app.safety.request_stop(cause=StopCause.USER_STOP_API)
+        stop_done.set()
 
-    canceller = threading.Thread(target=cancel_thread, daemon=True)
+    stopper = threading.Thread(target=stop_thread, daemon=True)
     try:
-        canceller.start()
-        assert not cancel_done.wait(0.3), "取消插进了受理与首次 start 之间"
+        stopper.start()
+        assert stop_done.wait(3), "安全停止被阻塞的首次 start 饿死"
     finally:
         release.set()
         submitter.join(5)
-        canceller.join(5)
+        stopper.join(5)
 
-    assert not submitter.is_alive() and not canceller.is_alive()
+    assert not submitter.is_alive() and not stopper.is_alive()
     public = _h_task_get(_task_ctx(app, task_id))
     assert public["state"] == "cancelled"
     assert public["result"]["goal_achieved"] is None
+    # start 只被调用一次（受理时的意图），但停止后不得落任何帧。
     assert len(app.fake_motion.started) == 1
+    assert app.fake_motion.frame_count() == 0
     assert app.fake_motion.active() == []
     assert app.snapshot()["task_id"] is None
     app.shutdown()

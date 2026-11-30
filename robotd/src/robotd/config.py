@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import socket
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
@@ -99,6 +100,12 @@ class Config:
     #: 并尽力播报固定提示。默认 120s 来自 issue；上限 600s 防止配置把失效保护写没。
     pause_max_seconds: float = 120.0
 
+    # --- 执行治理（GH-87 Runtime Guard）---
+    #: M0 的软件执行包线，**不是硬件能力上限**。默认值仅给 0.3 m / 0.15 m/s 的
+    #: M0 目标留约 3 倍余量；真实包线须由 #89/#80 的实测替换后再写进契约。
+    max_move_distance_m: float = 1.0
+    max_speed_mps: float = 0.5
+
     # --- 常听会话状态机（GH-9 / V06）---
     #: 两轮「听」之间的最小间隔（ms）。由 robotd 侧保证，避免把一口气切成两句；
     #: 与桥的 ``idle_timeout_ms``（桥自己的空闲超时）是两件事。0 = 关闭防抖。
@@ -144,6 +151,10 @@ class Config:
             raise ConfigError("barge_in_erle_floor_db", f"{self.barge_in_erle_floor_db} 超出 [0, 120] dB")
         if not (1.0 <= self.pause_max_seconds <= 600.0):
             raise ConfigError("pause_max_seconds", f"{self.pause_max_seconds} 超出 [1, 600] 秒")
+        if not math.isfinite(self.max_move_distance_m) or self.max_move_distance_m <= 0:
+            raise ConfigError("max_move_distance_m", f"{self.max_move_distance_m} 必须为有限正数")
+        if not math.isfinite(self.max_speed_mps) or self.max_speed_mps <= 0:
+            raise ConfigError("max_speed_mps", f"{self.max_speed_mps} 必须为有限正数")
         if not (0 <= self.inter_utterance_ms <= 5000):
             raise ConfigError("inter_utterance_ms", f"{self.inter_utterance_ms} 超出 [0, 5000]")
         if not self.modeld_url.startswith(("http://", "https://")):
@@ -179,6 +190,8 @@ _ENV_MAP = {
     "ROBOTD_BARGE_IN_ERLE_FLOOR_DB": ("barge_in_erle_floor_db", "float"),
     "ROBOTD_INTER_UTTERANCE_MS": ("inter_utterance_ms", "int"),
     "ROBOTD_PAUSE_MAX_SECONDS": ("pause_max_seconds", "float"),
+    "ROBOTD_MAX_MOVE_DISTANCE_M": ("max_move_distance_m", "float"),
+    "ROBOTD_MAX_SPEED_MPS": ("max_speed_mps", "float"),
 }
 
 _TRUE = {"1", "true", "yes", "on"}

@@ -3,8 +3,8 @@
 停止策略只在这里：打断播报 → 取消运动/播报任务 → 下发板侧 stop → 如实报告
 ``board_ack`` 与 ``state``。HTTP handler 与 App 都不再实现这套策略。
 
-板侧下发仍只有「有板侧适配 + 链路就绪」才可能确认；**不把「本地已停」说成
-「物理已停」**。
+板侧下发成功只记 ``requested``；``confirmed`` 只来自带匹配 request id 的板侧
+应答。**不把「字节已写出」或「本地已停」说成「物理已停」**。
 """
 
 from __future__ import annotations
@@ -86,6 +86,32 @@ class StopCoordinator:
                 raise RobotdError(ErrorCode.VALIDATION, f"未知停止原因：{cause!r}")
         else:
             stop_cause = coerce_stop_cause(reason)
+        # Safety Stop 是完整的受理/执行屏障：作用域覆盖任务收尾、板侧写入与事件
+        # 发射；停止期间新的运动受理返回 409/E_STATE。即使某一步失败，finally
+        # 也会关闭作用域，不会留下永久停止 latch。
+        self._tasks.begin_safety_stop()
+        try:
+            return self._request_stop_impl(
+                stop_cause=stop_cause,
+                detail=detail,
+                state=state,
+                notify_board=notify_board,
+                source=source,
+                terminal_reason=terminal_reason,
+            )
+        finally:
+            self._tasks.end_safety_stop()
+
+    def _request_stop_impl(
+        self,
+        *,
+        stop_cause: StopCause,
+        detail: str | None,
+        state: StopState | str | None,
+        notify_board: bool,
+        source: str,
+        terminal_reason: str | None,
+    ) -> dict[str, Any]:
         self._audio.abort_response("stop")
         stopped_motion = 0
         stopped_task_id: str | None = None
@@ -104,19 +130,27 @@ class StopCoordinator:
                 # 兜底：没有活跃 response 的播报任务（例如桥未接上）也必须收尾为 cancelled，
                 # 不能留在 running 让调用方以为还在念。
                 self._tasks.finish(task.task_id, TaskState.CANCELLED, reason=task_reason)
-        board_ack: bool | None = None
+        write_ok: bool | None = None
         board = self._board()
         if notify_board and board is not None:
             if self._state.link_ready:
                 try:
                     board.notify("stop", {})
-                    board_ack = True
+                    write_ok = True
                 except Exception:  # noqa: BLE001
-                    board_ack = False
+                    write_ok = False
             else:
                 # 链路本来就不通：**明确记为未送达**，不是 None。
-                # None 只用于「没有板侧适配」这一种情况（仿真/骨架期）。
-                board_ack = False
+                # board_ack=None 表示「没有可匹配的板侧应答」：无板侧适配，或本路径
+                # 没有 request id 的写成功；两者都不是 confirmed。
+                write_ok = False
+
+        # ``board_ack`` 只表示「收到与请求 id 匹配的板侧 stop 应答」。本路径下发的
+        # stop 没有 request id，写成功也只能说明字节已发出：没有可匹配的应答，因此
+        # 只能报 null/false，绝不能用写成功冒充 confirmed。
+        board_ack: bool | None = None
+        if notify_board and board is not None and write_ok is False:
+            board_ack = False
 
         if state is not None:
             stop_state = StopState(state)
@@ -124,9 +158,10 @@ class StopCoordinator:
             # 没有向板侧发 stop 的路径（板侧已停 / 链路已断）：默认只能是 unknown，
             # 除非调用方明确给出 confirmed。绝不默认 confirmed。
             stop_state = StopState.UNKNOWN
-        elif board_ack is True:
-            stop_state = StopState.CONFIRMED
-        elif board_ack is False:
+        elif write_ok is True:
+            # 写成功只证明字节发出，没有板侧应答：最高只能是 requested。
+            stop_state = StopState.REQUESTED
+        elif write_ok is False:
             stop_state = StopState.UNKNOWN
         else:
             stop_state = StopState.REQUESTED

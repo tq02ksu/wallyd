@@ -31,7 +31,8 @@ STOP_CAUSES: frozenset[str] = frozenset(cause.value for cause in StopCause)
 class StopState(str, Enum):
     """停止请求的确认状态。
 
-    - ``requested``：robotd 已受理，但没有可确认的板侧应答（例如仿真无板）；
+    - ``requested``：robotd 已受理/已写入，但没有可确认的板侧应答（例如无 request
+      id 的串口 stop 或仿真无板）；写成功最多到这里，绝不升级；
     - ``confirmed``：板侧确实应答了停止；
     - ``unknown``：无法确认板侧已停稳（链路断开或停止写入失败），**不得**升级成 confirmed。
     """

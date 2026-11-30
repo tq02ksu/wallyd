@@ -51,9 +51,11 @@ Complete architecture and ADR-0014/0016/0019 live in
 The machine-readable `submitTask` contract is `POST /v1/tasks` (`task_submit`). It
 accepts only SI-named fields: `distance_m` (metres) and optional `speed_mps`
 (metres/second); the unitless `distance` field is rejected. The contract fixes
-units and direction only: distance magnitude bounds, the speed ceiling, and the
-default speed are left to the #87 Runtime Guard rather than frozen without a
-first-hand source. `speed_mps > 0` is declared as `minimum: 0` plus the
+units and direction only. GH-87's Runtime Guard enforces a provisional,
+configurable software envelope at the execution boundary (see
+[`docs/design/GH-87.md`](../design/GH-87.md)); numeric bounds and a default speed
+stay out of the machine-readable contract until a first-hand source exists.
+`speed_mps > 0` is declared as `minimum: 0` plus the
 `x-positive` extension: this file is OpenAPI 3.0, whose boolean
 `exclusiveMinimum` the repo's draft-07-based validator rejects, and numeric
 `exclusiveMinimum` is not valid 3.0. Contract tests and the handler execute the

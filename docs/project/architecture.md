@@ -132,8 +132,10 @@ Implemented today:
   single-authority state store (RobotState + RobotTask + ActionEpisode),
   Task Executive / Resource Arbiter / Safety Stop seams, capability registry,
   lifecycle/shutdown, loopback HTTP/WS transport with event cursors and resync,
-  speech listen/speak through the resident audio bridge, and a static module
-  import gate with a shrink-only legacy allowlist.
+  speech listen/speak through the resident audio bridge, Runtime Guard +
+  `base_motion` arbitration for the offline `move_distance` path (parameter/
+  unit/link/device checks, lock-scoped start gate, stop-state separation), and a
+  static module import gate with a shrink-only legacy allowlist.
 - `agentd`: contract/event allow-list, SQLite persistence, task lifecycle and
   idempotency, event cursors plus WS push, model configuration, body observation,
   stop bypass, and the daily UI.
@@ -146,8 +148,6 @@ Not yet implemented or not validated:
   sensor-verified goal completion are not implemented;
 - migration of Safety Word and deterministic routing from agentd into robotd's
   audio boundary, with Safety Word independent of `speech.final`;
-- Runtime Guard (parameter/state/safety-envelope validation at the execution
-  boundary) for the new architecture;
 - serial/calibration/real-hardware validation in `main`;
 - curated `robot-mcp` tool surface and removal of legacy broad HTTP projections;
 - recovery/perception/localization/world model beyond existing experiments.

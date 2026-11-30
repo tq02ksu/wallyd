@@ -115,6 +115,7 @@
 - [GH-84 M0 边界抽取与 import 门禁](design/GH-84.md) - interfaces/task/motion/device/safety/app 六个最小模块、EventKernel 只做归并提交、Task Executive 决定转移、音频完成端口、分层 import 门禁与只减不增的 allowlist
 - [GH-85 move_distance / ActionEpisode 契约](design/GH-85.md) - `task_submit` 的 SI 参数与幂等/错误语义、`TaskHandle`/`TaskFeedback`/`ActionEpisode`/`TaskResult` 边界、`lifecycle`/`goal_achieved`/`evidence` 分账、`motion.done` 不推出达成、无 id stop 不产生板侧确认
 - [GH-86 Task Executive 与 ActionEpisode 纵向链](design/GH-86.md) - fake Motion 产生并消费 `motion.done`/`motion.aborted`、单次提交收尾回合与任务、`first_terminal_wins`、开环 `goal_achieved=null`、task.* 事件反馈投影
+- [GH-87 Runtime Guard 与 base_motion 仲裁](design/GH-87.md) - 执行边界的参数/单位/链路/设备检查、`base_motion` 归属与终态释放、lock-scoped `start_if_running` gate、stop 后零新帧、写成功/板侧应答/物理停止分账
 - [GH-36 macOS CI 门禁分档](design/macos-ci.md) - `apple` lane 的编译/纯逻辑测试/AEC3 fail-closed 口径，以及哪些真机判据永远留给人
 - [GH-14 语音回归基线](design/GH-14.md) - 夹具 + 一条命令量出 §11 的 6 项门槛；离线/真机两档、逐项 measured/SKIP、绝对值与 20% 相对退步取严
 

@@ -139,6 +139,22 @@ def test_rejected_admission_commits_nothing():
     assert len(kernel.read(lambda state: state.episodes)) == 1
 
 
+def test_safety_stop_scope_blocks_new_motion_admission_until_it_ends():
+    """Safety Stop 对 base_motion 的受理屏障是作用域，不是永久 latch。"""
+    _kernel, tasks = make_executive()
+    tasks.begin_safety_stop()
+    try:
+        with pytest.raises(RobotdError) as excinfo:
+            tasks.submit("robot.follow", Exclusivity.MOTION)
+        assert excinfo.value.code is ErrorCode.STATE
+        assert tasks.list() == []
+    finally:
+        tasks.end_safety_stop()
+
+    admitted = tasks.submit("robot.follow", Exclusivity.MOTION)
+    assert admitted.state is TaskState.RUNNING
+
+
 # ---------------------------------------------------------------- 音频完成策略
 def test_utterance_completion_maps_outcomes_to_task_states():
     """收尾策略从 App 移到这里：失败/取消/completed 必须分得清。"""

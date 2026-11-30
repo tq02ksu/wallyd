@@ -54,7 +54,9 @@ def test_production_stop_path_can_emit_every_required_cause(cause):
     app.safety.report(cause=cause)
     ev = last_stop(app)
     assert ev.payload["cause"] == cause
-    expected = "unknown" if cause == StopCause.DEVICE_LOST.value else "confirmed"
+    # GH-87：主机侧下发的 stop 没有 request id，串口写成功只证明字节发出；
+    # 没有可匹配的板侧应答时最高只能是 requested。只有板侧主动上报才是 confirmed。
+    expected = "unknown" if cause == StopCause.DEVICE_LOST.value else "requested"
     assert ev.payload["state"] == expected
     assert isinstance(ev.payload["detail"], str) and ev.payload["detail"]
 
