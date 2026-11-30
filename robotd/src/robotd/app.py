@@ -48,6 +48,7 @@ from .device.calibration import CalibrationService
 from .interfaces.ports import BoardPort, Clock
 from .motion.arbiter import ResourceArbiter
 from .motion.fake import FakeMotion
+from .motion.guard import MotionEnvelope, RuntimeGuard
 from .safety.stop import StopCoordinator
 from .safety.causes import StopCause
 from .task.executive import TaskExecutive
@@ -106,13 +107,21 @@ class App:
 
         # ------------------------------------------------ 逻辑资源与任务
         self.motion = ResourceArbiter()
+        self.guard = RuntimeGuard(
+            MotionEnvelope(
+                max_distance_m=config.max_move_distance_m,
+                max_speed_mps=config.max_speed_mps,
+            )
+        )
         self.tasks = TaskExecutive(
             self.kernel,
             self.motion,
+            guard=self.guard,
             clock=self.clock,
             board=lambda: self.board,
-            # 受理与首次 start 由 Task Executive 在任务锁内完成（GH-86）；这里只
-            # 提供端口，fake Motion 在下方装配，真机适配属于 #89。
+            # GH-87：受理 + 首次 start 的原子性由 Task Executive 内的 gate 保证；
+            # 实际 start 在任务锁外执行。这里只提供端口，fake Motion 在下方装配，
+            # 真机适配属于 #89。
             motion=lambda: self.fake_motion,
             pause_max_seconds=config.pause_max_seconds,
             schedule=schedule,

@@ -3,7 +3,8 @@
 它不是运动控制实现，也不碰真实串口/板卡。只在 ``--sim`` 装配，由测试或
 仿真入口显式驱动：
 
-- ``start(...)`` 记住当前动作回合；
+- ``start(...)`` 记住当前动作回合；有 ``start_gate`` 时只在其允许时写出首帧，
+  撤销/终态之后不再增长 ``frames``；
 - ``complete()`` 先发出 ``motion.done`` 事实，再交给 Task Executive 收尾；
 - ``abort(reason, evidence)`` 发出 ``motion.aborted`` 事实；
 - ``cancel(task_id)`` 只丢弃「进行中」标记（终态清理），不产生事实、不是物理停止。
@@ -18,6 +19,8 @@ import logging
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
+
+from ..interfaces.ports import MotionStartGatePort
 
 log = logging.getLogger("robotd.motion.fake")
 
@@ -52,6 +55,9 @@ class FakeMotion:
         self._active: set[str] = set()
         #: ``start`` 调用历史：测试用它证明受理/幂等重放只启动一次动作。
         self.started: list[dict[str, Any]] = []
+        #: 真正下发的运动帧（每帧一行）。``start_gate`` 撤销时这里不会增长，
+        #: 是「停止后零运动帧」的直接证据。
+        self.frames: list[dict[str, Any]] = []
 
     def start(
         self,
@@ -61,6 +67,7 @@ class FakeMotion:
         action: str = "move_distance",
         distance_m: float,
         speed_mps: float | None = None,
+        start_gate: MotionStartGatePort | None = None,
     ) -> None:
         with self._lock:
             move = _ActiveMove(
@@ -71,7 +78,6 @@ class FakeMotion:
                 speed_mps=None if speed_mps is None else float(speed_mps),
             )
             self._moves[task_id] = move
-            self._active.add(task_id)
             self.started.append(
                 {
                     "task_id": move.task_id,
@@ -81,6 +87,28 @@ class FakeMotion:
                     "speed_mps": move.speed_mps,
                 }
             )
+        if start_gate is None:
+            self._record_frame(move)
+        else:
+            # 撤销/终态之后不再落帧：RLock 下的「检查 + 写一帧」由 gate 保证。
+            start_gate.emit_frame(lambda: self._record_frame(move))
+
+    def _record_frame(self, move: _ActiveMove) -> None:
+        with self._lock:
+            self._active.add(move.task_id)
+            self.frames.append(
+                {
+                    "task_id": move.task_id,
+                    "episode_id": move.episode_id,
+                    "action": move.action,
+                    "distance_m": move.distance_m,
+                    "speed_mps": move.speed_mps,
+                }
+            )
+
+    def frame_count(self) -> int:
+        with self._lock:
+            return len(self.frames)
 
     def cancel(self, task_id: str) -> None:
         """丢弃动作回合的「进行中」标记；保留历史供晚到事实重放。幂等。

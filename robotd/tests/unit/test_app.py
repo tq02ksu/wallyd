@@ -80,12 +80,17 @@ def test_stop_reports_board_ack_truthfully():
     board = FakeBoard()
     app = make_app(board=board)
     app.start()
-    assert app.safety.request_stop()["board_ack"] is True
+    result = app.safety.request_stop()
+    # 无 id 的 stop 没有可匹配的应答：写成功不等于 board_ack，状态最高 requested。
+    assert result["board_ack"] is None
+    assert result["state"] == "requested"
 
     board2 = FakeBoard(fail_stop=True)
     app2 = make_app(board=board2)
     app2.start()
-    assert app2.safety.request_stop()["board_ack"] is False  # 不把本地停止说成已送达
+    failed = app2.safety.request_stop()
+    assert failed["board_ack"] is False  # 不把本地停止说成已送达
+    assert failed["state"] == "unknown"
 
 
 def test_stop_event_is_emitted():

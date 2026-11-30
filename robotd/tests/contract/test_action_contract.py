@@ -444,9 +444,13 @@ def test_task_submit_valid_request_returns_only_the_executive_task_id():
     assert ctx.app.fake_motion.started == []  # type: ignore[attr-defined]
 
 
-def test_task_submit_leaves_safety_envelope_to_runtime_guard():
-    """量程未被契约冻结：远处/快速参数不在本轮以「越界」拒绝，由 #87 判定。"""
-    ctx = _ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5})
+def test_task_submit_handler_does_not_enforce_runtime_envelope():
+    """handler 只转交；量程由 Runtime Guard 在执行边界判定（GH-87）。
+
+    这里用 stub executive 证明 handler 不因数值越界自行拒绝；真实包线判定经
+    Task Executive 由 tests/integration/test_runtime_governance.py 覆盖。
+    """
+    ctx = _ctx({"action": "move_distance", "distance_m": 2.0, "speed_mps": 3.0})
     assert _h_task_submit(ctx) == {"task_id": "t-0001"}
 
 

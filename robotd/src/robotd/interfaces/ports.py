@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -50,9 +50,9 @@ class TaskCompletionPort(Protocol):
 class MotionEpisodePort(Protocol):
     """动作回合端口（GH-86：fake/sim；真机运动适配属于 #89）。
 
-    ``start`` 只登记一个动作回合，``cancel`` 丢弃该回合的本地记录。两者都**不是**
-    物理停止或到位证据，也不向板侧下发任何东西；终态结论仍由 Task Executive
-    在契约里给出。
+    ``start`` 登记一个动作回合并通过 ``start_gate`` 检查后才写首帧；``cancel``
+    丢弃该回合的本地记录。两者都**不是**物理停止或到位证据；终态结论仍由 Task
+    Executive 在契约里给出。
     """
 
     kind: str
@@ -65,9 +65,23 @@ class MotionEpisodePort(Protocol):
         action: str,
         distance_m: float,
         speed_mps: float | None = None,
+        start_gate: "MotionStartGatePort | None" = None,
     ) -> None: ...
 
     def cancel(self, task_id: str) -> None: ...
+
+
+@runtime_checkable
+class MotionStartGatePort(Protocol):
+    """lock-scoped 启动许可（GH-87 Runtime Guard）。
+
+    端口在写第一帧（以及后续帧）前调用 ``emit_frame``；返回 False 表示任务已
+    终态、链路已断或安全停止已撤销许可，**不得**再写帧。
+    """
+
+    task_id: str
+
+    def emit_frame(self, write: Callable[[], None]) -> bool: ...
 
 
 @runtime_checkable

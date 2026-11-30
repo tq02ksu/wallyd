@@ -25,6 +25,7 @@ from ..core.state import RobotStateStore
 from ..core.types import ActionEpisode, Exclusivity, RobotTask, TaskError, TaskResult, TaskState
 from ..interfaces.ports import BoardPort, Clock, MotionEpisodePort, SystemAnnouncer
 from ..motion.arbiter import ResourceArbiter
+from ..motion.guard import MotionStartGate, MoveDistanceIntent, RuntimeGuard
 
 log = logging.getLogger("robotd.task")
 
@@ -148,12 +149,14 @@ class TaskExecutive:
         clock: Clock,
         board: Callable[[], BoardPort | None],
         motion: Callable[[], MotionEpisodePort | None] | None = None,
+        guard: RuntimeGuard | None = None,
         pause_max_seconds: float = 120.0,
         schedule: Callable[[int, Callable[[], None]], Any] | None = None,
         announcer: SystemAnnouncer | None = None,
     ) -> None:
         self._kernel = kernel
         self._arbiter = arbiter
+        self._guard = guard or RuntimeGuard()
         self._clock = clock
         self._board = board
         self._motion = motion
@@ -161,6 +164,11 @@ class TaskExecutive:
         self._schedule = schedule or _timer_schedule
         self._announcer = announcer
         self._lock = threading.RLock()
+        #: 每次受理的运动启动许可：task_id → gate。终态/安全停止后撤销。
+        self._start_gates: dict[str, MotionStartGate] = {}
+        #: 正在进行的 Safety Stop 深度。>0 时拒绝新的运动受理（409/E_STATE），
+        #: 停止完成后归零；这不是永久 latch，新任务仍可按规则受理。
+        self._safety_stop_depth = 0
         #: 暂停到期调度：task_id → (token, timer)。token 让旧定时器不会误伤重新暂停的任务。
         self._pause_lock = threading.Lock()
         self._pause_timers: dict[str, tuple[int, Any]] = {}
@@ -233,6 +241,13 @@ class TaskExecutive:
             }
 
         with self._lock:
+            if exclusivity is Exclusivity.MOTION and self._safety_stop_depth:
+                # Safety Stop 对**所有**运动受理生效，不只 move_distance。
+                raise RobotdError(
+                    ErrorCode.STATE,
+                    "安全停止进行中，暂不受理新的运动任务",
+                    {"safety_stop": True},
+                )
             self._kernel.commit("task.started", plan)
             return created[0]
 
@@ -248,6 +263,11 @@ class TaskExecutive:
         只负责受理与记录；动作由 fake Motion 驱动（本轮不接真机）。同一进程内的
         ``Idempotency-Key`` 与相同参数返回同一个 ``task_id``，参数不同返回
         ``409/E_STATE``；参数相等性包含 ``distance_m`` 与显式 ``speed_mps``。
+
+        GH-87：Guard 检查与 ``task.started``/``base_motion`` 准入、gate 创建都在
+        同一把任务锁内；**首次 ``motion.start`` 在锁外**。因此设备写入阻塞时，
+        取消/安全停止仍能拿到任务锁提交终态，并撤销 gate；被阻塞的启动随后不会
+        落帧（lock-scoped ``start_if_running``）。
         """
         signature: dict[str, Any] = {
             "action": "move_distance",
@@ -267,6 +287,16 @@ class TaskExecutive:
                         )
                     # 幂等重放：任务可能仍在 running，但动作已经启动过，不能再次 start。
                     return self.get(task_id)
+            if self._safety_stop_depth:
+                # Safety Stop 是受理屏障：停止快照之后到达的新运动意图也不再启动，
+                # 避免「stop 已返回、另一个线程的新任务却刚开始跑」的竞态。
+                raise RobotdError(
+                    ErrorCode.STATE,
+                    "安全停止进行中，暂不受理新的运动任务",
+                    {"safety_stop": True},
+                )
+            intent = MoveDistanceIntent(distance_m=signature["distance_m"], speed_mps=signature["speed_mps"])
+            self._guard.check_intent(intent)
             motion = self._motion_port()
             if motion is None:
                 raise RobotdError(
@@ -274,22 +304,28 @@ class TaskExecutive:
                     "move_distance 需要 fake Motion（仅 --sim）；未接真机运动适配",
                     {"capability": "task.submit"},
                 )
+            # 链路/设备状态在执行边界判定；失败时 commit 还没发生，零任务、零帧。
+            self._kernel.read(self._guard.check_execution)
             task = self.submit("task_submit", Exclusivity.MOTION, action="move_distance")
             if idempotency_key:
                 self._idempotency[idempotency_key] = (signature, task.task_id)
-            # 受理与首次动作启动在同一把任务锁内：取消/停止只能排在 start 之后，
-            # 不存在「任务已 cancelled/safety.stopped，handler 仍启动动作」的窗口。
+            # gate 与受理在同一临界区创建：停止只能看到「已受理且可撤销」或
+            # 「还没受理」两种状态，不会留下无法撤销的裸启动。
+            gate = self._guard.issue_start_gate(task, is_live=self._live_predicate(task.task_id))
+            self._start_gates[task.task_id] = gate
+
+        # 锁外启动：设备写入阻塞不会占住任务锁，取消/安全停止因此不会被饿死。
+        if not gate.revoked:
             motion.start(
                 task_id=task.task_id,
                 episode_id=task.episode_id,
                 action="move_distance",
-                distance_m=float(distance_m),
-                speed_mps=None if speed_mps is None else float(speed_mps),
+                distance_m=signature["distance_m"],
+                speed_mps=signature["speed_mps"],
+                start_gate=gate,
             )
-            if task.terminal:
-                # start 内联触发了终态（例如同线程安全停止）：丢弃刚登记的动作回合。
-                motion.cancel(task.task_id)
-            return task
+        # 读回权威记录：start 期间可能已被取消/安全停止终结。
+        return self.get(task.task_id)
 
     # ------------------------------------------------------------ 进度
     def set_progress(self, task_id: str, progress: float, **extra: Any) -> None:
@@ -417,8 +453,44 @@ class TaskExecutive:
     def _motion_port(self) -> MotionEpisodePort | None:
         return self._motion() if self._motion is not None else None
 
+    def _live_predicate(self, task_id: str) -> Callable[[], bool]:
+        """gate 的 ``is_live``：任务仍 running 且链路仍 ready（持锁读权威状态）。"""
+
+        def is_live() -> bool:
+            def read(state: RobotStateStore) -> bool:
+                task = state.tasks.get(task_id)
+                return bool(state.link_ready and task is not None and task.state is TaskState.RUNNING)
+
+            return self._kernel.read(read)
+
+        return is_live
+
+    def begin_safety_stop(self) -> None:
+        """Safety Stop 优先于普通任务与资源仲裁：开启停止作用域。
+
+        递增 epoch（旧启动立即失效）、撤销所有 gate，并让新的运动受理在看到
+        ``_safety_stop_depth > 0`` 时返回 ``409/E_STATE``。只改进程内治理状态，
+        不改任务、不消耗 ``event_seq``；真正的终态仍由调用方随后逐个 ``finish()``
+        提交。深度计数允许停止路径重叠；``end_safety_stop`` 必须成对调用。
+        """
+        with self._lock:
+            self._guard.note_stop()
+            self._safety_stop_depth += 1
+            gates = list(self._start_gates.values())
+            self._start_gates.clear()
+        for gate in gates:
+            gate.revoke()
+
+    def end_safety_stop(self) -> None:
+        """关闭停止作用域；归零后新任务重新可按规则受理（幂等下限为 0）。"""
+        with self._lock:
+            self._safety_stop_depth = max(0, self._safety_stop_depth - 1)
+
     def _discard_motion_episode(self, task_id: str) -> None:
         """终态提交后丢弃本地动作回合记录（fake-only，不是物理停止声明）。"""
+        gate = self._start_gates.pop(task_id, None)
+        if gate is not None:
+            gate.revoke()
         motion = self._motion_port()
         if motion is not None:
             motion.cancel(task_id)
