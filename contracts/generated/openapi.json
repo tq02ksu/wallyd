@@ -705,7 +705,7 @@
           "tasks"
         ],
         "summary": "提交任务（M0 仅 move_distance）并返回 TaskHandle",
-        "description": "语义化任务入口，对应 canonical `submitTask(goal) -> TaskHandle`；**不是**\n`robot_move` 设备原语。只接受显式 SI 参数：`distance_m`（米）与可选\n`speed_mps`（米/秒）。**没有无单位的 `distance`**：写了会被\n`additionalProperties: false` 拒绝（400/E_VALIDATION）。\n\n分账规则（ADR-0014）：\n\n- `200` 只表示任务已受理并返回 `task_id`（`TaskHandle` 只是引用）；\n  不代表已开始运动，更不代表到位。\n- 进度/状态读 `GET /v1/tasks/{task_id}` 与 `task.*` 事件；终态的目标达成看\n  `Task.result`（`TaskResult`）。`lifecycle`、`goal_achieved`、`evidence`\n  三者分开：开环移动即使收到 `motion.done` 也只能得到\n  `evidence: board_reported`，`goal_achieved` 必须为 null；只有可观测传感器\n  证据才能给出 true（见 `TaskResult.x-task-result-policy`）。\n- 幂等：同一 `Idempotency-Key` 在进程内重复提交且参数一致时返回同一个\n  `task_id`，不新建任务、不发第二个 `task.started`；同 key 不同参数\n  → `409/E_STATE`。省略该头则不承诺去重。\n- 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；\n  板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。\n\n**当前状态（GH-85）**：契约先行，路由已声明但能力未实现，显式返回\n`503/E_UNAVAILABLE`；不得据此认为任务已创建。\n",
+        "description": "语义化任务入口，对应 canonical `submitTask(goal) -> TaskHandle`；**不是**\n`robot_move` 设备原语。只接受显式 SI 参数：`distance_m`（米）与可选\n`speed_mps`（米/秒）。**没有无单位的 `distance`**：写了会被\n`additionalProperties: false` 拒绝（400/E_VALIDATION）。\n\n分账规则（ADR-0014）：\n\n- `200` 只表示任务已受理并返回 `task_id`（`TaskHandle` 只是引用）；\n  不代表已开始运动，更不代表到位。\n- 进度/状态读 `GET /v1/tasks/{task_id}` 与 `task.*` 事件；终态的目标达成看\n  `Task.result`（`TaskResult`）。`lifecycle`、`goal_achieved`、`evidence`\n  三者分开：开环移动即使收到 `motion.done` 也只能得到\n  `evidence: board_reported`，`goal_achieved` 必须为 null；只有可观测传感器\n  证据才能给出 true（见 `TaskResult.x-task-result-policy`）。\n- 幂等：同一 `Idempotency-Key` 在进程内重复提交且参数一致时返回同一个\n  `task_id`，不新建任务、不发第二个 `task.started`；同 key 不同参数\n  → `409/E_STATE`。省略该头则不承诺去重。\n- 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；\n  板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。\n\n**当前状态（GH-86）**：`--sim` 下已实现离线纵向链——受理后创建\n`RobotTask` + `ActionEpisode`，由 fake Motion 产生 `motion.done` /\n`motion.aborted`，Task Executive 消费事实并提交终态。真实串口运动适配\n尚未实现：没有 fake Motion（非 `--sim`）时仍返回 `503/E_UNAVAILABLE`，\n不创建任务、不伪造 `task_id`。\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -1861,6 +1861,7 @@
         "description": "反馈投影（不是权威记录）：`task.*` 事件与查询快照共用的最小形状。\n反馈里的 `state` 是任务生命周期状态，不是 `TaskResult.lifecycle`，\n也不携带 `goal_achieved`/`evidence`——那两项只在终态 `Task.result` 里。\n",
         "required": [
           "task_id",
+          "episode_id",
           "state",
           "progress"
         ],
@@ -1870,7 +1871,7 @@
           },
           "episode_id": {
             "type": "string",
-            "description": "对应的 ActionEpisode；当前实现暂未产生，故不设为必填。"
+            "description": "对应的 ActionEpisode；GH-86 起所有任务受理都会创建，故为必填。"
           },
           "state": {
             "$ref": "#/components/schemas/TaskState"
@@ -1942,7 +1943,7 @@
       },
       "Task": {
         "type": "object",
-        "description": "任务生命周期：`accepted → running → completed | failed | cancelled`，\n以及 `running → paused → running | cancelled | failed`。\n`paused` **不是终态**：任务不终结、`finished_at` 仍为 null，只是运动速度归零；\n`pause`/`resume` 只对运动任务有效，恢复时不需要重新签发审批凭据\n（没有改变任何被确认过的参数）。\n终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，\n晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。\n任务仅在当前进程生命周期内可查询（不持久化）。\n本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/\n`progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。\n`episode` 在动作回合开始后就出现（回合未结束时 `finished_at`/`outcome` 为 null），\n不是只在终态才可见；`result` 只在终态出现；`goal_achieved`/`evidence` 只在\n`result` 里。这样运行中的任务也能把 `task.progress` 关联到同一个 ActionEpisode。\n",
+        "description": "任务生命周期：`accepted → running → completed | failed | cancelled`，\n以及 `running → paused → running | cancelled | failed`。\n`paused` **不是终态**：任务不终结、`finished_at` 仍为 null，只是运动速度归零；\n`pause`/`resume` 只对运动任务有效，恢复时不需要重新签发审批凭据\n（没有改变任何被确认过的参数）。\n终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，\n晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。\n安全停止让 `state` 仍为 `cancelled`，但 `result.lifecycle` 是\n`interrupted`：state 记「任务没做完」，lifecycle 记「为什么没做完」\n（见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。\n任务仅在当前进程生命周期内可查询（不持久化）。\n本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/\n`progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。\n`episode` 在动作回合开始后就出现（回合未结束时 `finished_at`/`outcome` 为 null），\n不是只在终态才可见；`result` 只在终态出现；`goal_achieved`/`evidence` 只在\n`result` 里。这样运行中的任务也能把 `task.progress` 关联到同一个 ActionEpisode。\n",
         "required": [
           "task_id",
           "capability",
@@ -2047,7 +2048,7 @@
       },
       "TaskLifecycle": {
         "type": "string",
-        "description": "任务**终态**的生命周期结论，不是 `TaskState` 的别名：\n`accepted`/`running`/`paused` 不是合法结果。\n`cancelled` = 调用方主动取消（含 pause_timeout/deadline）；\n`interrupted` = 被安全停止、抢占或设备丢失打断（原因码见\n`TaskResult.x-task-result-policy.interrupted_causes`）。\n",
+        "description": "任务**终态**的生命周期结论，不是 `TaskState` 的别名：\n`accepted`/`running`/`paused` 不是合法结果。\n`cancelled` = 调用方主动取消（含 pause_timeout/deadline）；\n`interrupted` = 被安全停止、抢占或设备丢失打断（原因类别见\n`TaskResult.x-task-result-policy.interrupted_causes`，具体 reason →\nlifecycle 的映射见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。\n`interrupted` 的任务状态仍是 `cancelled`：state 记「任务没做完」，lifecycle\n记「为什么没做完」。\n",
         "enum": [
           "completed",
           "failed",
@@ -2196,6 +2197,78 @@
             "completed": "completed",
             "failed": "failed",
             "cancelled": "cancelled"
+          },
+          "cancelled_state_lifecycle": {
+            "default": "cancelled",
+            "interrupted_reasons": [
+              "user_stop_api",
+              "user_voice",
+              "obstacle",
+              "watchdog_timeout",
+              "param_out_of_range",
+              "observation_stale",
+              "device_lost",
+              "bridge_exit",
+              "internal_error",
+              "board_reset",
+              "stop",
+              "board_abort",
+              "preempted",
+              "interrupted"
+            ],
+            "cancelled_reasons": [
+              "requested",
+              "user_cancel",
+              "cancelled",
+              "task_cancel",
+              "deadline",
+              "pause_timeout"
+            ]
+          },
+          "event_reason_mapping": {
+            "failed": {
+              "fallback": "unspecified",
+              "map": {
+                "board_reset": "board_reset",
+                "timeout": "timeout",
+                "link_lost": "lost_link",
+                "device_lost": "lost_link",
+                "fault": "device_fault",
+                "device_fault": "device_fault",
+                "internal": "internal",
+                "internal_error": "internal",
+                "bridge_exit": "internal",
+                "engine_error": "internal",
+                "audio_unavailable": "internal",
+                "shutdown": "internal",
+                "unspecified": "unspecified"
+              }
+            },
+            "cancelled": {
+              "fallback": "requested",
+              "map": {
+                "requested": "requested",
+                "user_cancel": "requested",
+                "cancelled": "requested",
+                "task_cancel": "requested",
+                "stop": "stop",
+                "user_stop_api": "stop",
+                "user_voice": "stop",
+                "obstacle": "stop",
+                "watchdog_timeout": "stop",
+                "param_out_of_range": "stop",
+                "observation_stale": "stop",
+                "device_lost": "stop",
+                "bridge_exit": "stop",
+                "internal_error": "stop",
+                "board_abort": "stop",
+                "board_reset": "stop",
+                "preempted": "preempted",
+                "interrupted": "preempted",
+                "deadline": "deadline",
+                "pause_timeout": "pause_timeout"
+              }
+            }
           },
           "interrupted_causes": [
             "safety_stop",

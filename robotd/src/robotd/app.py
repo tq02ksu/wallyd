@@ -47,6 +47,7 @@ from .core.types import DeviceStatus, now_ms
 from .device.calibration import CalibrationService
 from .interfaces.ports import BoardPort, Clock
 from .motion.arbiter import ResourceArbiter
+from .motion.fake import FakeMotion
 from .safety.stop import StopCoordinator
 from .safety.causes import StopCause
 from .task.executive import TaskExecutive
@@ -110,9 +111,19 @@ class App:
             self.motion,
             clock=self.clock,
             board=lambda: self.board,
+            # 受理与首次 start 由 Task Executive 在任务锁内完成（GH-86）；这里只
+            # 提供端口，fake Motion 在下方装配，真机适配属于 #89。
+            motion=lambda: self.fake_motion,
             pause_max_seconds=config.pause_max_seconds,
             schedule=schedule,
             announcer=self,
+        )
+        #: 离线纵向链的 fake Motion（仅 --sim）。真机运动适配（#89）另接；
+        #: 没有它时 task_submit 明确 503/E_UNAVAILABLE，不伪造动作。
+        self.fake_motion: FakeMotion | None = (
+            FakeMotion(emit=self.kernel.emit, on_motion_event=self.tasks.handle_motion_event)
+            if self.config.sim
+            else None
         )
 
         # ------------------------------------------------ 音频

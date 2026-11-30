@@ -95,6 +95,34 @@ class TaskError:
         return out
 
 
+@dataclass(frozen=True)
+class TaskResult:
+    """任务终态结论（ADR-0014 分账）。
+
+    ``lifecycle`` 怎么结束、``goal_achieved`` 目标是否真的达成、``evidence``
+    支撑结论的证据等级，三者**分开**记录。开环移动的 ``goal_achieved`` 必须是
+    null：``motion.done`` 只证明板侧报告动作结束，不是物理到位。
+    """
+
+    lifecycle: str
+    goal_achieved: bool | None
+    evidence: str = "unknown"
+    reason: str | None = None
+    error: TaskError | None = None
+
+    def to_public(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "lifecycle": self.lifecycle,
+            "goal_achieved": self.goal_achieved,
+            "evidence": self.evidence,
+        }
+        if self.reason is not None:
+            out["reason"] = self.reason
+        if self.error is not None:
+            out["error"] = self.error.to_public()
+        return out
+
+
 @dataclass
 class RobotTask:
     """任务记录（State Store 的权威记录之一）。
@@ -122,12 +150,14 @@ class RobotTask:
     _paused_at_mono_ns: int | None = field(default=None, repr=False)
     #: 内部：本任务唯一动作回合的 id（M0 一个任务执行一个动作）；不进公开 DTO
     episode_id: str = field(default="", repr=False)
+    #: 终态结论；只在终态出现。`Task.episode` 由查询投影按 episode_id 关联。
+    result: TaskResult | None = None
 
     @property
     def terminal(self) -> bool:
         return self.state.terminal
 
-    def to_public(self) -> dict[str, Any]:
+    def to_public(self, episode: "ActionEpisode | None" = None) -> dict[str, Any]:
         out: dict[str, Any] = {
             "task_id": self.task_id,
             "capability": self.capability,
@@ -144,6 +174,10 @@ class RobotTask:
         # 只有 paused 才暴露截止时间：其它状态下这个字段没有意义，不留在响应里当噪声。
         if self.state is TaskState.PAUSED:
             out["pause_expires_at"] = self.pause_expires_at
+        if episode is not None:
+            out["episode"] = episode.to_public()
+        if self.result is not None:
+            out["result"] = self.result.to_public()
         return out
 
 
@@ -171,6 +205,19 @@ class ActionEpisode:
     @property
     def open(self) -> bool:
         return self.finished_at is None
+
+    def to_public(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "episode_id": self.episode_id,
+            "task_id": self.task_id,
+            "action": self.action,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "outcome": self.outcome,
+        }
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
 
     def close(self, outcome: str, reason: str | None = None) -> None:
         self.finished_at = now_ms()

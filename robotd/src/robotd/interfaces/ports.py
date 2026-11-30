@@ -47,6 +47,30 @@ class TaskCompletionPort(Protocol):
 
 
 @runtime_checkable
+class MotionEpisodePort(Protocol):
+    """动作回合端口（GH-86：fake/sim；真机运动适配属于 #89）。
+
+    ``start`` 只登记一个动作回合，``cancel`` 丢弃该回合的本地记录。两者都**不是**
+    物理停止或到位证据，也不向板侧下发任何东西；终态结论仍由 Task Executive
+    在契约里给出。
+    """
+
+    kind: str
+
+    def start(
+        self,
+        *,
+        task_id: str,
+        episode_id: str,
+        action: str,
+        distance_m: float,
+        speed_mps: float | None = None,
+    ) -> None: ...
+
+    def cancel(self, task_id: str) -> None: ...
+
+
+@runtime_checkable
 class SystemAnnouncer(Protocol):
     """固定模板的系统播报（暂停超时等）。返回是否真的交给了 TTS。"""
 

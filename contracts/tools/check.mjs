@@ -129,7 +129,7 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
     semantic.push('缺少 POST /v1/tasks（task_submit）：submitTask(move_distance) 没有入口');
   } else {
     if (submit['x-mcp-exclude'] !== true) {
-      semantic.push('task_submit 必须标 x-mcp-exclude: true：契约先行阶段不得自动投影成 Codex 工具');
+      semantic.push('task_submit 必须标 x-mcp-exclude: true：不得因 HTTP 路由自动投影成 Codex 工具');
     }
     if (approvalOf(submit) !== null) semantic.push('task_submit 不得要求逐动作审批（ADR-0014/0016）');
     const handle = schemas.TaskHandle;
@@ -158,10 +158,14 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
     if (feedback.additionalProperties !== false) {
       semantic.push('TaskFeedback 必须 additionalProperties: false');
     }
-    const want = ['progress', 'state', 'task_id'];
+    // GH-86：受理即创建 ActionEpisode，反馈必须能关联回动作回合。
+    const want = ['episode_id', 'progress', 'state', 'task_id'];
     const have = [...(feedback.required ?? [])].sort();
     if (JSON.stringify(have) !== JSON.stringify(want)) {
       semantic.push(`TaskFeedback.required 必须精确是 ${want.join('/')}，实际 ${JSON.stringify(have)}`);
+    }
+    if (!('episode_id' in (feedback.properties ?? {}))) {
+      semantic.push('TaskFeedback 必须声明 episode_id（任务事件要关联 ActionEpisode）');
     }
     for (const banned of ['goal_achieved', 'evidence', 'lifecycle', 'result']) {
       if (banned in (feedback.properties ?? {})) {
@@ -314,6 +318,57 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
           semantic.push(`terminal_arbitration.${key} 必须是 ignored：晚到的 motion.* 不得改写终态`);
         }
       }
+      // cancelled 状态的生命周期结论必须机器可读：安全停止 → interrupted，
+      // 普通取消 → cancelled。实现不得各自写死这套映射。
+      const cancelledLifecycle = policy.cancelled_state_lifecycle;
+      if (!cancelledLifecycle) {
+        semantic.push('TaskResult 策略缺 cancelled_state_lifecycle：安全停止的 interrupted 结论无法机器表达');
+      } else {
+        if (cancelledLifecycle.default !== 'cancelled') {
+          semantic.push('cancelled_state_lifecycle.default 必须是 cancelled');
+        }
+        const interrupted = cancelledLifecycle.interrupted_reasons ?? [];
+        const plain = cancelledLifecycle.cancelled_reasons ?? [];
+        for (const l of interrupted) {
+          if (!lifecycle.includes('interrupted')) semantic.push(`cancelled_state_lifecycle 引用未知 lifecycle ${l}`);
+        }
+        const overlap = interrupted.filter((r) => plain.includes(r));
+        if (overlap.length) {
+          semantic.push(`cancelled_state_lifecycle 的原因不能同时出现两次：${overlap.join(', ')}`);
+        }
+        // #85 D5.2：动作中止的 stop/board_abort 已经是 interrupted 结论，必须同一张表覆盖。
+        for (const r of ['stop', 'board_abort']) {
+          if (!interrupted.includes(r)) semantic.push(`cancelled_state_lifecycle.interrupted_reasons 必须含 ${r}`);
+        }
+        // 每个 interrupted 原因类别至少要有一个具体 reason，否则类别只是装饰。
+        for (const cause of policy.interrupted_causes ?? []) {
+          if (typeof cause !== 'string') semantic.push(`interrupted_causes 含非字符串 ${String(cause)}`);
+        }
+      }
+      // task.failed / task.cancelled 的 reason 是契约稳定码：映射目标必须落在
+      // events.json 登记的枚举里，原始内部原因不得直接写进事件。
+      const mapping = policy.event_reason_mapping;
+      if (!mapping) {
+        semantic.push('TaskResult 策略缺 event_reason_mapping：task.* 事件的 reason 映射无法机器校验');
+      } else {
+        for (const state of ['failed', 'cancelled']) {
+          const ev = (events.events ?? []).find((e) => e.type === `task.${state}`);
+          const allowed = ev?.payload?.reason?.enum ?? [];
+          if (!allowed.length) {
+            semantic.push(`events.json 的 task.${state}.reason 缺枚举`);
+            continue;
+          }
+          const table = mapping[state] ?? {};
+          for (const [source, target] of Object.entries(table.map ?? {})) {
+            if (!allowed.includes(target)) {
+              semantic.push(`event_reason_mapping.${state}.${source} → ${target} 不在 task.${state}.reason 枚举`);
+            }
+          }
+          if (!allowed.includes(table.fallback)) {
+            semantic.push(`event_reason_mapping.${state}.fallback=${table.fallback} 不在 task.${state}.reason 枚举`);
+          }
+        }
+      }
     }
   }
   for (const l of ['accepted', 'running', 'paused']) {
@@ -411,7 +466,7 @@ for (const s of ['accepted', 'running', 'paused', 'completed', 'failed', 'cancel
   const mcpPath = path.join(ROOT, 'generated', 'mcp-tools.json');
   if (fs.existsSync(mcpPath)) {
     const names = JSON.parse(fs.readFileSync(mcpPath, 'utf8')).map((t) => t.name);
-    if (names.includes('task_submit')) semantic.push('task_submit 在实现前不得进入 mcp-tools.json');
+    if (names.includes('task_submit')) semantic.push('task_submit 未显式进入 curated 面，不得出现在 mcp-tools.json');
     if (names.some((n) => /robot_move|move_distance/.test(n))) {
       semantic.push('mcp-tools.json 出现了直接 robot_move/move_distance 工具（设备原语禁令）');
     }

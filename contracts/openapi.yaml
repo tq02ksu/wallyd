@@ -531,8 +531,9 @@ paths:
 
     post:
       operationId: task_submit
-      # 契约先行（GH-85）：实现由 #86 落地。进入 curated agent 工具面必须另行显式决定，
-      # 不因 HTTP 路由存在就自动投影成 Codex 工具（AGENTS.md 工具面纪律）。
+      # GH-86 起在 --sim/fake Motion 下已实现；x-mcp-exclude 是工具面纪律，不是
+      # 「未实现」标记：进入 curated agent 工具面必须另行显式决定，不因 HTTP 路由
+      # 存在就自动投影成 Codex 工具（AGENTS.md）。
       x-mcp-exclude: true
       tags: [tasks]
       summary: 提交任务（M0 仅 move_distance）并返回 TaskHandle
@@ -557,8 +558,11 @@ paths:
         - 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；
           板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。
 
-        **当前状态（GH-85）**：契约先行，路由已声明但能力未实现，显式返回
-        `503/E_UNAVAILABLE`；不得据此认为任务已创建。
+        **当前状态（GH-86）**：`--sim` 下已实现离线纵向链——受理后创建
+        `RobotTask` + `ActionEpisode`，由 fake Motion 产生 `motion.done` /
+        `motion.aborted`，Task Executive 消费事实并提交终态。真实串口运动适配
+        尚未实现：没有 fake Motion（非 `--sim`）时仍返回 `503/E_UNAVAILABLE`，
+        不创建任务、不伪造 `task_id`。
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -1373,13 +1377,13 @@ components:
         反馈投影（不是权威记录）：`task.*` 事件与查询快照共用的最小形状。
         反馈里的 `state` 是任务生命周期状态，不是 `TaskResult.lifecycle`，
         也不携带 `goal_achieved`/`evidence`——那两项只在终态 `Task.result` 里。
-      required: [task_id, state, progress]
+      required: [task_id, episode_id, state, progress]
       properties:
         task_id:
           type: string
         episode_id:
           type: string
-          description: 对应的 ActionEpisode；当前实现暂未产生，故不设为必填。
+          description: 对应的 ActionEpisode；GH-86 起所有任务受理都会创建，故为必填。
         state:
           $ref: "#/components/schemas/TaskState"
         progress:
@@ -1464,6 +1468,9 @@ components:
         （没有改变任何被确认过的参数）。
         终态不可再转移（terminal arbitration wins）：取消/安全停止/失败先到终态后，
         晚到的 `motion.done`/`motion.aborted` 不得改写终态或补写 `result`。
+        安全停止让 `state` 仍为 `cancelled`，但 `result.lifecycle` 是
+        `interrupted`：state 记「任务没做完」，lifecycle 记「为什么没做完」
+        （见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。
         任务仅在当前进程生命周期内可查询（不持久化）。
         本 schema 是 `TaskFeedback` 的超集：反馈只投影 `task_id`/`episode_id`/`state`/
         `progress`/`at`；查询投影另含能力、终态时间、`episode` 与 `result`。
@@ -1545,8 +1552,11 @@ components:
         任务**终态**的生命周期结论，不是 `TaskState` 的别名：
         `accepted`/`running`/`paused` 不是合法结果。
         `cancelled` = 调用方主动取消（含 pause_timeout/deadline）；
-        `interrupted` = 被安全停止、抢占或设备丢失打断（原因码见
-        `TaskResult.x-task-result-policy.interrupted_causes`）。
+        `interrupted` = 被安全停止、抢占或设备丢失打断（原因类别见
+        `TaskResult.x-task-result-policy.interrupted_causes`，具体 reason →
+        lifecycle 的映射见 `TaskResult.x-task-result-policy.cancelled_state_lifecycle`）。
+        `interrupted` 的任务状态仍是 `cancelled`：state 记「任务没做完」，lifecycle
+        记「为什么没做完」。
       enum: [completed, failed, cancelled, interrupted]
     CompletionEvidence:
       type: string
@@ -1655,6 +1665,73 @@ components:
           completed: completed
           failed: failed
           cancelled: cancelled
+        cancelled_state_lifecycle:
+          # RobotTask.state=cancelled 不等于 TaskResult.lifecycle=cancelled。
+          # 安全停止/抢占/动作中止让任务以 cancelled 状态收尾，但生命周期结论是
+          # interrupted（ADR-0014）。实现必须查这张表，不得各自写死；表外原因
+          # 按 default 处理（保守：不把普通取消升级成 interrupted）。
+          default: cancelled
+          interrupted_reasons:
+            - user_stop_api
+            - user_voice
+            - obstacle
+            - watchdog_timeout
+            - param_out_of_range
+            - observation_stale
+            - device_lost
+            - bridge_exit
+            - internal_error
+            - board_reset
+            - stop
+            - board_abort
+            - preempted
+            - interrupted
+          cancelled_reasons: [requested, user_cancel, cancelled, task_cancel, deadline, pause_timeout]
+        event_reason_mapping:
+          # task.failed / task.cancelled 的 reason 只能是 events.json 登记的稳定码
+          # （task.failed: board_reset/timeout/lost_link/device_fault/internal/unspecified；
+          # task.cancelled: requested/stop/preempted/deadline/pause_timeout）。
+          # 内部原因先按本表映射再进事件；原始原因保留在 TaskResult.reason 与
+          # ActionEpisode.reason。表外原因回落到 fallback，不得原样外泄。
+          failed:
+            fallback: unspecified
+            map:
+              board_reset: board_reset
+              timeout: timeout
+              link_lost: lost_link
+              device_lost: lost_link
+              fault: device_fault
+              device_fault: device_fault
+              internal: internal
+              internal_error: internal
+              bridge_exit: internal
+              engine_error: internal
+              audio_unavailable: internal
+              shutdown: internal
+              unspecified: unspecified
+          cancelled:
+            fallback: requested
+            map:
+              requested: requested
+              user_cancel: requested
+              cancelled: requested
+              task_cancel: requested
+              stop: stop
+              user_stop_api: stop
+              user_voice: stop
+              obstacle: stop
+              watchdog_timeout: stop
+              param_out_of_range: stop
+              observation_stale: stop
+              device_lost: stop
+              bridge_exit: stop
+              internal_error: stop
+              board_abort: stop
+              board_reset: stop
+              preempted: preempted
+              interrupted: preempted
+              deadline: deadline
+              pause_timeout: pause_timeout
         interrupted_causes: [safety_stop, preempted, device_lost, board_reset]
     Error:
       type: object

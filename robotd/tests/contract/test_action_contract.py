@@ -18,6 +18,8 @@ import pytest
 from robotd.api.http import RouteContext, _h_task_submit, build_routes
 from robotd.capabilities import Implementation, Registry
 from robotd.core.errors import ErrorCode, RobotdError
+from robotd.core.types import TaskState
+from robotd.task import executive as task_executive
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -57,6 +59,37 @@ def schema_of(spec: dict, node: dict) -> dict:
 class _FakeApp:
     def __init__(self) -> None:
         self.registry = Registry()
+        self.tasks = _StubTasks()
+        self.fake_motion = _StubMotion()
+
+
+class _StubTask:
+    task_id = "t-0001"
+    episode_id = "e-t-0001"
+    state = TaskState.RUNNING
+
+
+class _StubTasks:
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, float | None, str | None]] = []
+
+    def submit_move_distance(
+        self,
+        distance_m: float,
+        speed_mps: float | None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> _StubTask:
+        self.calls.append((distance_m, speed_mps, idempotency_key))
+        return _StubTask()
+
+
+class _StubMotion:
+    def __init__(self) -> None:
+        self.started: list[dict] = []
+
+    def start(self, **kwargs) -> None:
+        self.started.append(kwargs)
 
 
 def _ctx(body: dict) -> RouteContext:
@@ -192,7 +225,9 @@ def test_task_feedback_projects_lifecycle_not_result(spec):
     """TaskFeedback 只报状态/进度；达成结论与证据等级只在 TaskResult。"""
     feedback = spec["components"]["schemas"]["TaskFeedback"]
     assert feedback["additionalProperties"] is False
-    assert set(feedback["required"]) == {"task_id", "state", "progress"}
+    # GH-86：受理即创建 ActionEpisode，反馈必须能关联回动作回合。
+    assert set(feedback["required"]) == {"task_id", "episode_id", "state", "progress"}
+    assert "暂未产生" not in feedback["properties"]["episode_id"]["description"]
     for banned in ("goal_achieved", "evidence", "lifecycle", "result"):
         assert banned not in feedback["properties"]
     assert feedback["properties"]["state"]["$ref"].endswith("/TaskState")
@@ -268,6 +303,22 @@ def test_task_events_never_carry_goal_achieved(events):
             assert "goal_achieved" not in event["payload_fields"], event["type"]
 
 
+def test_task_events_project_episode_state_and_progress(events):
+    """GH-86：task.* 事件必须能投影成 TaskFeedback（episode_id/state/progress）。"""
+    registered = {event["type"]: event for event in events["events"]}
+    for name in (
+        "task.started",
+        "task.progress",
+        "task.completed",
+        "task.failed",
+        "task.cancelled",
+        "task.paused",
+        "task.resumed",
+        "task.pause_expired",
+    ):
+        assert {"episode_id", "state", "progress"} <= set(registered[name]["required_fields"]), name
+
+
 def test_stop_confirmation_is_machine_readable(events):
     stop = events["stop_confirmation"]
     assert stop["states"] == ["requested", "confirmed", "unknown"]
@@ -285,20 +336,79 @@ def test_stop_confirmation_is_machine_readable(events):
 
 
 # ---------------------------------------------------------------- 实现侧
-def test_task_submit_route_is_declared_but_unimplemented(spec):
+def test_task_submit_route_is_implemented_for_fake_motion(spec):
     routes = {route.operation_id: route for route in build_routes(debug=False)}
     route = routes["task_submit"]
     assert (route.method, route.template) == ("POST", "/v1/tasks")
     assert route.requires_approval is False
 
     capability = Registry().by_public_name("task_submit")
-    assert capability.implementation is Implementation.UNIMPLEMENTED
+    assert capability.implementation is Implementation.IMPLEMENTED
     assert capability.mcp_exclude is True
     assert capability.requires_approval is False
-    assert capability.unavailable_reason
 
     operation = spec["paths"]["/v1/tasks"]["post"]
     assert operation["operationId"] == route.operation_id
+    # 契约描述必须与实现状态一致：GH-86 在 --sim/fake Motion 下返回 200，
+    # 非 sim 才是 503；不能再宣称「路由已声明但能力未实现」。
+    description = operation["description"]
+    assert "GH-86" in description
+    assert "已实现" in description
+    assert "503/E_UNAVAILABLE" in description
+    assert "契约先行，路由已声明但能力未实现" not in description
+
+
+def test_task_result_policy_maps_reasons_to_lifecycle_and_event_codes(spec, events):
+    """GH-86 评审：cancelled 的 interrupted 例外与 task.* reason 映射必须机器可读。"""
+    result = spec["components"]["schemas"]["TaskResult"]
+    policy = result["x-task-result-policy"]
+    assert events["events"]  # 事件登记表已加载
+
+    cancelled_lifecycle = policy["cancelled_state_lifecycle"]
+    assert cancelled_lifecycle["default"] == "cancelled"
+    assert set(cancelled_lifecycle["interrupted_reasons"]).isdisjoint(
+        cancelled_lifecycle["cancelled_reasons"]
+    )
+    # 动作中止的 stop/board_abort 已经是 interrupted 结论，必须同一张表覆盖。
+    assert {"stop", "board_abort"} <= set(cancelled_lifecycle["interrupted_reasons"])
+    # 普通取消/暂停超时不得被升级成 interrupted。
+    assert {"requested", "pause_timeout", "deadline"} <= set(cancelled_lifecycle["cancelled_reasons"])
+
+    source = {ev["type"]: ev for ev in load_source()["events"]}
+    mapping = policy["event_reason_mapping"]
+    for state, contract_event in (("failed", "task.failed"), ("cancelled", "task.cancelled")):
+        allowed = set(source[contract_event]["payload"]["reason"]["enum"])
+        table = mapping[state]
+        assert set(table["map"].values()) <= allowed
+        assert table["fallback"] in allowed
+
+    # 所有 StopCause 都必须能映射成 task.cancelled 的稳定码，并归入 interrupted。
+    cancelled_map = mapping["cancelled"]["map"]
+    interrupted = set(cancelled_lifecycle["interrupted_reasons"])
+    for cause in (
+        "user_voice",
+        "user_stop_api",
+        "obstacle",
+        "watchdog_timeout",
+        "param_out_of_range",
+        "observation_stale",
+        "device_lost",
+        "bridge_exit",
+        "internal_error",
+    ):
+        assert cancelled_map[cause] in set(source["task.cancelled"]["payload"]["reason"]["enum"])
+        assert cause in interrupted, f"安全停止 {cause} 必须得到 interrupted lifecycle"
+
+    # 实现查的必须是同一份语义，而不是各写一张表。
+    assert dict(task_executive._EVENT_FAILED_REASON_MAP) == mapping["failed"]["map"]
+    assert task_executive._EVENT_FAILED_REASON_FALLBACK == mapping["failed"]["fallback"]
+    assert dict(task_executive._EVENT_CANCELLED_REASON_MAP) == mapping["cancelled"]["map"]
+    assert task_executive._EVENT_CANCELLED_REASON_FALLBACK == mapping["cancelled"]["fallback"]
+    assert set(task_executive._INTERRUPTED_CANCELLED_REASONS) == interrupted
+    # 每个已知的内部原因都必须同时有事件映射与 lifecycle 归类：新增一个原因却
+    # 忘了归类时，它会静默落进 default，安全停止就可能被记成普通取消。
+    classified = interrupted | set(cancelled_lifecycle["cancelled_reasons"])
+    assert set(task_executive._EVENT_CANCELLED_REASON_MAP) == classified
 
 
 @pytest.mark.parametrize(
@@ -323,19 +433,31 @@ def test_task_submit_rejects_bad_parameters_before_unimplemented(body, fragment)
     assert fragment in excinfo.value.message
 
 
-def test_task_submit_valid_request_does_not_fabricate_task_id():
-    """能力未实现时只能是 503/E_UNAVAILABLE；不得返回临时 task_id。"""
-    with pytest.raises(RobotdError) as excinfo:
-        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15}))
-    assert excinfo.value.code is ErrorCode.UNAVAILABLE
-    assert "task_id" not in excinfo.value.to_public()["error"]
+def test_task_submit_valid_request_returns_only_the_executive_task_id():
+    """受理响应只能是 ``{task_id}``；动作启动归 Task Executive，handler 只转交。"""
+    ctx = _ctx({"action": "move_distance", "distance_m": 0.3, "speed_mps": 0.15})
+    result = _h_task_submit(ctx)
+    assert result == {"task_id": "t-0001"}
+    assert ctx.app.tasks.calls == [(0.3, 0.15, None)]  # type: ignore[attr-defined]
+    # 受理与首次 start 是 Task Executive 内的原子转移（GH-86），handler 不再
+    # 在锁外调用 motion.start；纵向链由 tests/integration/test_task_move_vertical.py 覆盖。
+    assert ctx.app.fake_motion.started == []  # type: ignore[attr-defined]
 
 
 def test_task_submit_leaves_safety_envelope_to_runtime_guard():
     """量程未被契约冻结：远处/快速参数不在本轮以「越界」拒绝，由 #87 判定。"""
-    with pytest.raises(RobotdError) as excinfo:
-        _h_task_submit(_ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5}))
-    assert excinfo.value.code is ErrorCode.UNAVAILABLE
+    ctx = _ctx({"action": "move_distance", "distance_m": 1.0, "speed_mps": 0.5})
+    assert _h_task_submit(ctx) == {"task_id": "t-0001"}
+
+
+def test_task_submit_rejects_explicit_null_fields():
+    for body in (
+        {"action": "move_distance", "distance_m": None},
+        {"action": "move_distance", "distance_m": 0.3, "speed_mps": None},
+    ):
+        with pytest.raises(RobotdError) as excinfo:
+            _h_task_submit(_ctx(body))
+        assert excinfo.value.code is ErrorCode.VALIDATION
 
 
 def test_no_codex_device_primitives_or_robot_move(tools, spec):

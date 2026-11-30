@@ -362,7 +362,10 @@ def test_pause_expiry_cancels_and_announces_fixed_sentence():
     types = [ev.type for ev in events]
     assert "task.pause_expired" in types
     expired = next(ev for ev in events if ev.type == "task.pause_expired")
-    assert expired.payload == {"task_id": task_id, "announced": True}
+    assert expired.payload["task_id"] == task_id
+    assert expired.payload["announced"] is True
+    assert expired.payload["state"] == "paused"
+    assert expired.payload["episode_id"] == app.tasks.get(task_id).episode_id
     cancelled = next(ev for ev in events if ev.type == "task.cancelled")
     assert cancelled.payload["reason"] == "pause_timeout"
     assert audio.spoken == [PAUSE_EXPIRED_TEXT]
@@ -382,7 +385,10 @@ def test_pause_expiry_without_audio_bridge_reports_not_announced():
     scheduler.fire_all()
 
     expired = next(ev for ev in events if ev.type == "task.pause_expired")
-    assert expired.payload == {"task_id": task_id, "announced": False}
+    assert expired.payload["task_id"] == task_id
+    assert expired.payload["announced"] is False
+    assert expired.payload["state"] == "paused"
+    assert expired.payload["episode_id"] == app.tasks.get(task_id).episode_id
     assert app.tasks.get(task_id).state is TaskState.CANCELLED
     app.shutdown()
 
@@ -485,6 +491,11 @@ def test_expiry_winner_rejects_a_later_resume_with_state_error():
     # 收尾幂等：再调一次原子转移不得重复发事件，也不得改写已终结的任务。
     assert app.tasks.expire_paused_task(task_id, announced=True) is False
     assert [ev.type for ev in events].count("task.cancelled") == 1
+    # 暂停超时是调用方可见的取消，不是安全打断：事件 reason 是稳定码，lifecycle 是 cancelled。
+    cancelled = [ev for ev in events if ev.type == "task.cancelled"][0]
+    assert cancelled.payload["reason"] == "pause_timeout"
+    result = app.tasks.get(task_id).result
+    assert result is not None and result.lifecycle == "cancelled"
     app.shutdown()
 
 
@@ -513,6 +524,7 @@ def test_stop_cancels_paused_task_and_clears_timer():
     app = make_app(scheduler=scheduler)
     task_id = make_motion_task(app.tasks)
     app.tasks.pause(task_id)
+    events = collect(app.kernel)
 
     result = app.safety.request_stop(reason="stop")
 
@@ -522,7 +534,13 @@ def test_stop_cancels_paused_task_and_clears_timer():
     assert app.tasks._pause_timers == {}
     scheduler.fire_all()  # 过期回调不得再动一个已取消任务
     # GH-57 起终态 reason 记结构化 cause；旧的 "stop" 文案映射为 user_stop_api。
-    assert app.tasks.get(task_id).reason == "user_stop_api"
+    task = app.tasks.get(task_id)
+    assert task.reason == "user_stop_api"
+    # 安全停止是打断：state 仍是 cancelled，lifecycle 必须是 interrupted；
+    # 事件 reason 只能是契约稳定码 stop，不能把 user_stop_api 原样外泄。
+    assert task.result is not None and task.result.lifecycle == "interrupted"
+    cancelled = [ev for ev in events if ev.type == "task.cancelled"][0]
+    assert cancelled.payload["reason"] == "stop"
     app.shutdown()
 
 

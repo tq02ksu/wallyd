@@ -549,6 +549,42 @@ check('终态 fixture 本身是合法 Task 投影', () => {
     if (!r.valid) throw new Error(`${state}: ${JSON.stringify(r.errors)}`);
   }
 });
+check('安全停止投影合法：state=cancelled 但 lifecycle/episode=interrupted', () => {
+  const stopped = terminalTask(
+    'cancelled',
+    { lifecycle: 'interrupted', goal_achieved: null, evidence: 'unknown', reason: 'user_stop_api' },
+    'interrupted',
+  );
+  const r = taskResponse(stopped);
+  if (!r.valid) throw new Error(JSON.stringify(r.errors));
+});
+check('契约机器可读：cancelled 的 interrupted 例外与 task.* reason 映射', () => {
+  const policy = spec.components.schemas.TaskResult['x-task-result-policy'];
+  const lifecycle = policy?.cancelled_state_lifecycle;
+  if (lifecycle?.default !== 'cancelled') throw new Error('缺少 cancelled 默认 lifecycle');
+  const interrupted = lifecycle.interrupted_reasons ?? [];
+  const plain = lifecycle.cancelled_reasons ?? [];
+  if (interrupted.some((r) => plain.includes(r))) throw new Error('reason 同时映射到两种 lifecycle');
+  for (const reason of ['stop', 'board_abort']) {
+    if (!interrupted.includes(reason)) throw new Error(`${reason} 不是 interrupted`);
+  }
+  for (const reason of ['requested', 'pause_timeout', 'deadline']) {
+    if (!plain.includes(reason)) throw new Error(`${reason} 被误升级为 interrupted`);
+  }
+  const mapping = policy.event_reason_mapping;
+  for (const [state, type] of [['failed', 'task.failed'], ['cancelled', 'task.cancelled']]) {
+    const allowed = eventOf(type).payload.reason.enum;
+    const table = mapping[state];
+    for (const [source, target] of Object.entries(table.map)) {
+      if (!allowed.includes(target)) throw new Error(`${state}.${source} → ${target} 越出契约枚举`);
+    }
+    if (!allowed.includes(table.fallback)) throw new Error(`${state}.fallback 越出契约枚举`);
+  }
+});
+check('TaskFeedback 缺 episode_id 被拒（GH-86 受理即建 ActionEpisode）', () => {
+  const problems = feedbackProblems({ task_id: 't-1', state: 'completed', progress: 1 });
+  if (problems.length === 0) throw new Error('missing episode_id accepted in TaskFeedback');
+});
 for (const type of Object.keys(MOTION_EVENTS)) {
   for (const [state, terminal] of Object.entries(TERMINAL_TASKS)) {
     check(`${state} 任务晚到 ${type} 不改写完整 task/result/episode`, () => {
@@ -601,6 +637,54 @@ check('task.completed 夹带 goal_achieved 被拒', () => {
     goal_achieved: true,
   });
   if (problems.length === 0) throw new Error('goal_achieved accepted in task.completed');
+});
+check('task.completed 能投影为 TaskFeedback（episode_id/state/progress）', () => {
+  const payload = {
+    task_id: 't-1',
+    episode_id: 'ep-1',
+    capability: 'task_submit',
+    state: 'completed',
+    progress: 1,
+  };
+  const problems = payloadProblems(eventOf('task.completed').payload, payload);
+  if (problems.length) throw new Error(problems.join('; '));
+  const feedback = feedbackProblems({
+    task_id: payload.task_id,
+    episode_id: payload.episode_id,
+    state: payload.state,
+    progress: payload.progress,
+  });
+  if (feedback.length) throw new Error(feedback.join('; '));
+});
+check('task.cancelled 的安全停止 reason 只能是契约稳定码', () => {
+  const cancelledSpec = eventOf('task.cancelled').payload;
+  const legal = {
+    task_id: 't-1',
+    episode_id: 'ep-1',
+    capability: 'task_submit',
+    state: 'cancelled',
+    progress: 0.3,
+    reason: 'stop',
+  };
+  const problems = payloadProblems(cancelledSpec, legal);
+  if (problems.length) throw new Error(problems.join('; '));
+  const leaked = payloadProblems(cancelledSpec, { ...legal, reason: 'user_stop_api' });
+  if (leaked.length === 0) throw new Error('internal cause leaked into task.cancelled.reason');
+});
+check('task.completed 缺 episode_id / state / progress 被拒', () => {
+  for (const key of ['episode_id', 'state', 'progress']) {
+    const payload = {
+      task_id: 't-1',
+      episode_id: 'ep-1',
+      capability: 'task_submit',
+      state: 'completed',
+      progress: 1,
+    };
+    delete payload[key];
+    if (payloadProblems(eventOf('task.completed').payload, payload).length === 0) {
+      throw new Error(`missing ${key} accepted in task.completed`);
+    }
+  }
 });
 
 console.log('— 无 id 串口 stop 不产生板侧确认');

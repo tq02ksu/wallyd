@@ -69,10 +69,21 @@ is terminal-only. `TaskResult` policy
 `{lifecycle: completed, goal_achieved: null, evidence: board_reported}` only
 while the task is still running. Terminal states win: a late `motion.done` or
 `motion.aborted` never rewrites a cancelled, failed, or completed task.
+A safety stop closes the task with state `cancelled` but
+`TaskResult.lifecycle: interrupted`, and the same interrupted outcome closes the
+`ActionEpisode`; the mapping is machine-readable in
+`TaskResult.x-task-result-policy.cancelled_state_lifecycle`. `task.*` event
+`reason` values are contract stable codes: internal causes (safety-stop cause,
+audio bridge exit, `engine_error`, `audio_unavailable`) are mapped by
+`event_reason_mapping` before they reach an event, while the raw cause stays on
+`TaskResult.reason` and `ActionEpisode.reason`.
 `contracts/events.json.stop_confirmation` defines stop confirmation: serial write
 success is at most `requested`, and a stop without a request id can never become
-`confirmed`. The `task_submit` route is contract-first and returns
-`503/E_UNAVAILABLE` until Task Executive lands in #86; it is excluded from the
+`confirmed`. Since #86, `task_submit` is implemented for an offline vertical
+slice: it creates the `RobotTask` and `ActionEpisode`, hands the action to a
+fake Motion (only under `--sim`), and consumes `motion.done` / `motion.aborted`
+in the Task Executive. Real serial motion remains unimplemented; without a fake
+Motion the route returns `503/E_UNAVAILABLE`. The route stays excluded from the
 curated Codex tool surface with `x-mcp-exclude`.
 
 No new API is considered available until the owning machine-readable contract,

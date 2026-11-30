@@ -140,19 +140,18 @@ def default_capabilities() -> list[Capability]:
             summary="从 paused 恢复原任务；不新建任务、不重新签发审批凭据",
             requires_approval=False,
         ),
-        # GH-85：契约先行。submitTask(move_distance) 的 HTTP/schema 已发布，
-        # Task Executive 与 fake Motion 由 #86 实现；未实现前统一 503/E_UNAVAILABLE，
-        # 不伪造 task_id。它也不进 MCP 工具面（契约 x-mcp-exclude）。
+        # GH-86：submitTask(move_distance) 已由 Task Executive 接入 fake Motion，
+        # 但不接真机；没有 fake Motion（非 --sim）时 handler 明确 503/E_UNAVAILABLE。
+        # 它不进 MCP 工具面（契约 x-mcp-exclude）。
         Capability(
             name="task.submit",
             public_name="task_submit",
             group="tasks",
-            implementation=Implementation.UNIMPLEMENTED,
-            summary="提交 move_distance 任务并返回 TaskHandle（契约先行；实现待 #86）",
+            implementation=Implementation.IMPLEMENTED,
+            summary="提交 move_distance 任务并返回 TaskHandle（fake Motion；不接真机）",
             exclusivity=Exclusivity.MOTION,
             requires_approval=False,
             mcp_exclude=True,
-            unavailable_reason="Task Executive 与 fake Motion 尚未实现（#86）；GH-85 只发布契约",
         ),
         Capability(
             name="robot.calibration.get",
