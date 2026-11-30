@@ -490,12 +490,24 @@ export class RobotdEventBridge {
       });
       return;
     }
+    // 防御 #88：被 barge_in / cancelled / muted 收尾的一轮，即使 robotd 那边漏发，
+    // 也不能借 cognitive.request 重新进入 run。robotd 已在路由层拦住中断 final，
+    // 这里是事件桥侧的第二道闸。
+    const stopReason = typeof ctx.stop_reason === 'string' ? ctx.stop_reason : undefined;
+    if (isInterrupted(stopReason)) {
+      this.utteranceContexts.delete(utteranceId);
+      this.hooks.log?.('被中断的一轮不作为认知请求提交', {
+        utterance_id: utteranceId,
+        stop_reason: stopReason,
+      });
+      return;
+    }
     const info = this.utteranceContexts.get(utteranceId);
     this.utteranceContexts.delete(utteranceId);
     this.hooks.onUtteranceHeard?.({
       utterance_id: utteranceId,
       text,
-      stop_reason: typeof ctx.stop_reason === 'string' ? ctx.stop_reason : undefined,
+      stop_reason: stopReason,
       started_at: info?.started_at,
       echo: info?.echo ?? false,
       speaker_id: info?.speaker_id,

@@ -5,7 +5,9 @@
 - **桥**（``AudioBridge.app``）只管「听得见 / 说得清」：采集、AEC、VAD、ASR、合成、播放。
   它吐自己的事件名（``ready`` / ``partial`` / ``final`` / ``tts_chunk_started`` …）。
 - **本模块**管契约：utterance 生命周期、revision 单调、``no_speech`` 判定、打断仲裁、
-  ``audio.state`` 快照。**robotd 不解析自然语言**（R14 最后一条），只负责把结构化事件给 agentd。
+  ``audio.state`` 快照。本地只做**窄规则**（GH-88）：固定 Safety Word 与
+  「方向词 + 数字 + 单位」移动指令由 :mod:`robotd.input.router` 判定，其余文本作为
+  ``cognitive.request`` 交给 agentd。这里不做开放世界语义理解。
 
 ## 什么算「没听清」
 
@@ -80,6 +82,13 @@ SESSION_IDLE = "idle"
 SESSION_LISTENING = "listening"
 SESSION_THINKING = "thinking"
 SESSION_SPEAKING = "speaking"
+
+#: 被外部终止的轮次终态（barge-in / 取消 / 静音 / 桥退出）。这些 final 即使带了
+#: 部分文本也不是一次完成的话：下游只做审计与 Safety Word 监视，绝不重新生成任务或
+#: ``cognitive.request``。判定留在 AudioRuntime，输入路由只收一个语义布尔。
+INTERRUPTED_STOP_REASONS: frozenset[str] = frozenset(
+    {"cancelled", "muted", "interrupted", "barge_in", "user_cancel", "bridge_exit"}
+)
 
 
 def _timer_schedule(delay_ms: int, fn: Callable[[], None]) -> threading.Timer:
@@ -1057,7 +1066,13 @@ class AudioRuntime:
         )
         input_port = self.input
         if input_port is not None:
-            input_port.utterance_final(utt.utterance_id, text, stop_reason, no_speech)
+            input_port.utterance_final(
+                utt.utterance_id,
+                text,
+                stop_reason,
+                no_speech,
+                interrupted=stop_reason in INTERRUPTED_STOP_REASONS,
+            )
         failed = stop_reason in {"engine_unavailable", "engine_error"}
         if failed:
             # 引擎不可用不会因重试自愈；停掉自动续听，等显式 listen 再恢复。

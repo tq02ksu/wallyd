@@ -354,6 +354,63 @@ func splitSentences(_ text: String, maxLen: Int = 60) -> [String] {
     return bounded.isEmpty ? (text.isEmpty ? [] : [text]) : bounded
 }
 
+// ---------------------------------------------------------------- Safety Word 并行旁路（GH-88）
+
+/// 并行 Safety Word 消费者的固定窄词表。
+///
+/// 它只决定桥**何时**上报一条 `safety_word` 事实；robotd 收到后用
+/// `robotd/input/safety_word.py` 的同一份词表复核，真正的停止判定仍在 robotd。
+/// 两份词表由 `robotd/tests/unit/test_safety_word.py` 的防漂移测试比对。
+///
+/// 纯数据 + 纯函数：`scripts/apple/extract_bridge_core.py` 会把整个 struct 抽进
+/// BridgeCore，macOS CI 用 XCTest 真跑误触发/否定/重复用例（不碰麦克风）。
+struct SafetyWordGate {
+    static let lexicon: [String] = ["停", "停下来", "停一下", "停止", "快停", "立即停止", "紧急停止"]
+
+    /// 设计只授权 `吧/啊/呀` 三个句末语气词。
+    private static let trailing: Set<Character> = Set(" \t\r\n。．.！!？?，,、吧啊呀")
+    private static let negation: [String] = ["不要", "不用", "别", "甭", "无需", "不必", "勿"]
+    private static let question: [String] = ["能不能", "可不可以", "可以吗", "是不是", "要不要", "能否", "吗", "嘛"]
+
+    let cooldownMs: Int
+    private var lastMatchMs: Int?
+    private var lastMatchedText: String?
+
+    init(cooldownMs: Int = 1500) {
+        self.cooldownMs = cooldownMs
+    }
+
+    /// 与 robotd 相同的归一口径：NFKC、去首尾空白、去句末标点与授权语气词。
+    static func normalize(_ text: String) -> String {
+        var value = text.precomposedStringWithCompatibilityMapping
+        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = value.last, trailing.contains(last) {
+            value.removeLast()
+        }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func classify(_ text: String) -> String? {
+        let value = normalize(text)
+        guard !value.isEmpty else { return nil }
+        if negation.contains(where: { value.contains($0) }) { return nil }
+        if question.contains(where: { value.contains($0) }) { return nil }
+        return lexicon.contains(value) ? value : nil
+    }
+
+    /// 命中且不在冷却窗口内时返回要上报的短语；同一句话的多次 volatile 修订只算一次。
+    mutating func observe(_ text: String, nowMs: Int) -> String? {
+        guard let phrase = Self.classify(text) else { return nil }
+        // 识别器会对同一段音频反复回放同一个 volatile 结果。转写没变化就不是新的一句话，
+        // 否则冷却窗口每到期一次就会重新上报一次，停止事件会被刷屏。
+        if phrase == lastMatchedText { return nil }
+        if let last = lastMatchMs, nowMs - last < cooldownMs { return nil }
+        lastMatchMs = nowMs
+        lastMatchedText = phrase
+        return phrase
+    }
+}
+
 // ---------------------------------------------------------------- vad-selftest：离线自测端点逻辑
 if mode == "vad-selftest" {
     func run(_ db: [Double], dt: Double = 0.02) -> (started: Bool, ended: Bool) {

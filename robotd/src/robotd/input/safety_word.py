@@ -31,7 +31,9 @@ SAFETY_WORDS: frozenset[str] = frozenset({"停", "停下来", "停一下", "停�
 NEGATION = re.compile(r"(?:不要|不用|别|甭|无需|不必|勿)")
 QUESTION = re.compile(r"(?:能不能|可不可以|可以吗|是不是|要不要|能否|吗|嘛)")
 _TRAILING_PUNCT = re.compile(r"[。．.！!？?，,、\s]+$")
-_TRAILING_PARTICLES = re.compile(r"(?:吧|啊|呀|哦|哈)$")
+#: 设计文档只授权 ``吧/啊/呀`` 三个句末语气词。``哦/哈`` 等未被授权的尾巴会让
+#: 「停哦」「停哈」这类本不属于词表的表达命中，本轮按窄词表收窄。
+_TRAILING_PARTICLES = re.compile(r"(?:吧|啊|呀)$")
 
 
 @dataclass(frozen=True)

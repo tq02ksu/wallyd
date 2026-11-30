@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Callable
 
 import pytest
 
 from robotd.input.safety_word import (
     DEFAULT_SAFETY_WORD_CONFIRM_MS,
+    SAFETY_WORDS,
     SafetyWordMonitor,
     classify_safety_word,
 )
@@ -71,10 +74,28 @@ def test_safety_word_lexicon_is_fixed_and_narrow(text):
         "停车",
         "阻止",
         "待会儿再停吧",
+        # 设计只授权 吧/啊/呀；哦/哈 不在词表内，不能因为尾巴被剥掉就命中。
+        "停哦",
+        "停哈",
     ],
 )
 def test_safety_word_rejects_negation_questions_and_prefix_pollution(text):
     assert classify_safety_word(text).matched is False
+
+
+def test_bridge_safety_lexicon_matches_robotd_authoritative_list():
+    """桥侧并行 Safety Word 消费者只做候选提前量，robotd 的词表仍是权威。
+
+    两份固定词表一旦漂移，桥会漏报（robotd 收不到事实）或多报（把未授权表达送上
+    停止路径）。这里直接读生产 Swift 源码，改名/改词都会让测试先红。
+    """
+    source = (Path(__file__).resolve().parents[3] / "scripts" / "mac_speech.swift").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(r"static let lexicon: \[String\] = \[(.*?)\]", source, re.S)
+    assert match is not None, "Swift 桥里找不到 SafetyWordGate.lexicon"
+    bridge_words = set(re.findall(r'"([^"]+)"', match.group(1)))
+    assert bridge_words == set(SAFETY_WORDS)
 
 
 def test_partial_safety_word_waits_for_short_confirmation_and_stops_without_final():

@@ -10,6 +10,8 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable
 
+import pytest
+
 from robotd.app import App
 from robotd.config import Config
 from robotd.core.types import DeviceStatus, TaskState
@@ -109,6 +111,72 @@ def test_bridge_local_safety_word_event_stops_without_partial_or_final():
         assert events(app, "speech.final") == []
         stop = events(app, "safety.stop_requested")[-1]
         assert stop.payload["cause"] == StopCause.USER_VOICE.value
+    finally:
+        app.shutdown()
+
+
+def test_safety_word_stops_when_normal_asr_partial_and_final_are_both_blocked():
+    """普通 ASR 整条链路被阻断时，桥的并行 Safety Word 旁路仍必须停车。
+
+    不打开 utterance，也不发 ``partial`` / ``final``：只让同一份处理后音频上的
+    独立 Safety Word 消费者报一条 ``safety_word`` 事实。这正是“与 ASR 并行”，
+    而不是“比 final 早”。
+    """
+    schedule = ManualScheduler()
+    app, _bridge = make_app(schedule)
+    try:
+        feed(app, ev="safety_word", utterance_id="safety-ear-1", text="停")
+
+        assert events(app, "speech.partial") == []
+        assert events(app, "speech.final") == []
+        assert events(app, "speech.ready") == []
+        stop = events(app, "safety.stop_requested")[-1]
+        assert stop.payload["cause"] == StopCause.USER_VOICE.value
+        assert events(app, "safety.stopped")
+    finally:
+        app.shutdown()
+
+
+def test_interrupted_final_never_creates_a_task_or_cognitive_request():
+    """barge_in/cancelled/muted 的 final 即使带文本，也只是审计事实。"""
+    schedule = ManualScheduler()
+    app, _bridge = make_app(schedule)
+    try:
+        for reason in ("barge_in", "cancelled", "muted"):
+            for suffix, text in (("move", "前进30厘米"), ("complex", "把桌上的杯子拿过来")):
+                utterance_id = f"utt-{reason}-{suffix}"
+                open_utterance(app, utterance_id)
+                feed(app, ev="partial", utterance_id=utterance_id, revision=1, text=text)
+                feed(app, ev="final", utterance_id=utterance_id, text=text, stop_reason=reason)
+
+        assert app.tasks.list() == []
+        assert events(app, "cognitive.request") == []
+        assert app.fake_motion.frame_count() == 0
+    finally:
+        app.shutdown()
+
+
+def test_empty_final_cancels_a_pending_partial_safety_word():
+    schedule = ManualScheduler()
+    app, _bridge = make_app(schedule)
+    try:
+        open_utterance(app, "utt-stop-then-silence")
+        feed(app, ev="partial", utterance_id="utt-stop-then-silence", revision=1, text="停")
+        assert len(schedule.pending) == 1
+
+        feed(
+            app,
+            ev="final",
+            utterance_id="utt-stop-then-silence",
+            text="",
+            stop_reason="silence",
+            no_speech=True,
+        )
+
+        assert schedule.pending == []
+        assert events(app, "safety.stop_requested") == []
+        assert events(app, "cognitive.request") == []
+        assert app.tasks.list() == []
     finally:
         app.shutdown()
 
@@ -235,7 +303,14 @@ def test_negation_and_repeat_stop_do_not_create_a_second_cancel_path():
         app.shutdown()
 
 
-def test_safety_word_respects_a_blocked_first_motion_start_and_writes_zero_frames():
+@pytest.mark.parametrize("trigger", ["partial", "safety_word"])
+def test_safety_word_respects_a_blocked_first_motion_start_and_writes_zero_frames(trigger):
+    """两条 Safety Word 入口都必须继承 GH-87 的受理屏障与零帧保证。
+
+    ``partial`` 是主 ASR 正常出字时的兜底；``safety_word`` 是桥内并行旁路的事实。
+    两者都调用同一个 ``request_stop``，所以阻塞首次 ``motion.start`` 时都必须能完成
+    停止，且被阻塞的任务一帧都落不下去。
+    """
     schedule = ManualScheduler()
     app, _bridge = make_app(schedule)
     entered = threading.Event()
@@ -263,9 +338,13 @@ def test_safety_word_respects_a_blocked_first_motion_start_and_writes_zero_frame
         task = app.tasks.list()[0]
         assert task.state is TaskState.RUNNING
 
-        open_utterance(app, "utt-blocked-start")
-        feed(app, ev="partial", utterance_id="utt-blocked-start", revision=1, text="停")
-        schedule.run_next()
+        utterance_id = f"utt-blocked-start-{trigger}"
+        open_utterance(app, utterance_id)
+        if trigger == "partial":
+            feed(app, ev="partial", utterance_id=utterance_id, revision=1, text="停")
+            schedule.run_next()
+        else:
+            feed(app, ev="safety_word", utterance_id=utterance_id, text="停")
 
         assert app.tasks.get(task.task_id).state is TaskState.CANCELLED
         assert app.tasks.get(task.task_id).result is not None

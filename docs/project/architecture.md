@@ -135,7 +135,8 @@ Implemented today:
   speech listen/speak through the resident audio bridge, Runtime Guard +
   `base_motion` arbitration for the offline `move_distance` path (parameter/
   unit/link/device checks, lock-scoped start gate, stop-state separation),
-  robotd-local Safety Word on the audio boundary (partial/final facts, shared
+  robotd-local Safety Word on the audio boundary (an independent bridge-side
+  consumer of the same post-AEC frames, plus partial facts, all sharing the one
   `SafetyStop.request_stop()` path), deterministic local routing for narrow
   movement commands, and a static module import gate with a shrink-only legacy
   allowlist.

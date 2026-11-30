@@ -42,6 +42,12 @@ def test_move_command_parses_only_direction_number_unit(text, distance_m):
         "转弯",
         "30厘米",
         "请前进三十厘米",
+        # 设计 D4 只授权窄方向词；同义扩展不能悄悄进入本地动作面。
+        "向前30厘米",
+        "向前移动1米",
+        "向后走1米",
+        "往后移动0.5米",
+        "往后0.2米",
     ],
 )
 def test_ambiguous_or_complex_sentences_stay_out_of_local_route(text):

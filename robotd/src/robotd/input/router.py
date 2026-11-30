@@ -25,10 +25,11 @@ from .safety_word import DEFAULT_SAFETY_WORD_CONFIRM_MS, SafetyWordMonitor
 log = logging.getLogger("robotd.input.router")
 
 _TRAILING = re.compile(r"[。．.！!？?，,、\s]+$")
+#: 设计文档 D4 授权的方向词。不扩同义词：``向前``、``向前移动``、``往后移动``
+#: 等未列出的表达一律留在 CognitiveRequest 一侧，避免本地动作面悄悄变宽。
 _MOVE_COMMAND = re.compile(
     r"^(?:请|帮我|请帮我)?"
-    r"(?P<direction>前进|向前走|向前移动|向前|往前走|往前移动|往前|"
-    r"后退|向后退|向后走|向后移动|向后|往后退|往后走|往后移动|往后|退后)"
+    r"(?P<direction>前进|向前走|往前走|后退|向后退|往后退|退后)"
     r"(?P<distance>\d+(?:\.\d+)?)(?P<unit>厘米|cm|米|m)$",
     re.IGNORECASE,
 )
@@ -80,18 +81,7 @@ def parse_move_command(text: str) -> MoveCommand | None:
     unit = match.group("unit").lower()
     metres = raw / 100.0 if unit in {"厘米", "cm"} else raw
     direction = match.group("direction")
-    backwards = direction in {
-        "后退",
-        "向后退",
-        "向后走",
-        "向后移动",
-        "向后",
-        "往后退",
-        "往后走",
-        "往后移动",
-        "往后",
-        "退后",
-    }
+    backwards = direction in {"后退", "向后退", "往后退", "退后"}
     return MoveCommand(
         distance_m=-metres if backwards else metres,
         speed_mps=None,
@@ -129,13 +119,19 @@ class VoiceInputRouter:
         text: str,
         stop_reason: str | None,
         no_speech: bool,
+        *,
+        interrupted: bool = False,
     ) -> None:
-        if no_speech:
-            return
         clean = str(text or "").strip()
         if not clean:
+            # 空 final / no_speech 不产生动作，但必须撤销同一轮 partial 的待确认命中。
+            self.safety_monitor.observe_final(utterance_id, "")
             return
         if self.safety_monitor.observe_final(utterance_id, clean):
+            return
+        if no_speech or interrupted:
+            # 被中断 / 静音收尾的一轮只保留上一步的安全监视与上游审计事实；
+            # 带文本的 barge_in/cancelled final 不得再被解释成新的动作或 run。
             return
         command = parse_move_command(clean)
         if command is not None:

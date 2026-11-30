@@ -280,6 +280,59 @@ console.log('— 事件桥把 echo 事实交给分发器（播报期间听到的
   check('提交的是原话', submitted[0]?.text === '往前走一步', JSON.stringify(submitted[0]));
 }
 
+console.log('— GH-88：被中断的 final 不产生 run（final 与 cognitive 两条路径都拦住）');
+{
+  const submitted = [];
+  const svc = makeService((input) => {
+    submitted.push(input);
+    return { run_id: 'run-barge' };
+  });
+  const bridge = new RobotdEventBridge({
+    events,
+    store,
+    hooks: { onUtteranceHeard: (input) => svc.dispatchUtterance(input) },
+  });
+  const before = runCount();
+  bridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-barge', aec_erle_db: 30 } });
+  bridge.handle({
+    type: 'speech.final',
+    payload: { utterance_id: 'u-barge', text: '把桌上的杯子拿过来', stop_reason: 'barge_in' },
+  });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: {
+      request_id: 'cog-u-barge',
+      utterance_id: 'u-barge',
+      text: '把桌上的杯子拿过来',
+      context: { source: 'voice', stop_reason: 'barge_in' },
+    },
+  });
+  check('barge_in 的 final 没有提交', submitted.length === 0, JSON.stringify(submitted));
+  check('barge_in 没有新建 run', runCount() === before, `${before} → ${runCount()}`);
+  const noSpeech = store.one(
+    "SELECT COUNT(*) AS n FROM events WHERE type = 'speech.no_speech' AND params_json LIKE ?",
+    '%u-barge%',
+  ).n;
+  check('barge_in 只落 no_speech 审计', noSpeech === 1, String(noSpeech));
+
+  // 反向：正常说完的同一段文本仍要能进入 run，证明上面的闸只拦中断终态。
+  bridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-barge-ok', aec_erle_db: 30 } });
+  bridge.handle({
+    type: 'speech.final',
+    payload: { utterance_id: 'u-barge-ok', text: '把桌上的杯子拿过来', stop_reason: 'endpoint' },
+  });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: {
+      request_id: 'cog-u-barge-ok',
+      utterance_id: 'u-barge-ok',
+      text: '把桌上的杯子拿过来',
+      context: { source: 'voice', stop_reason: 'endpoint' },
+    },
+  });
+  check('endpoint 的同一文本仍被提交', submitted.length === 1, JSON.stringify(submitted));
+}
+
 console.log('— ERLE 门限：播报已结束但 ERLE < 6 dB 仍是回声（判据 8 的同一条路径）');
 {
   const submitted = [];

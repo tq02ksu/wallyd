@@ -8,6 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NODE_EVENT_TYPES } from '../../src/agentd/robotd-events.ts';
+import { Store } from '../../src/agentd/store.ts';
+import { EventLog, loadRegistry } from '../../src/agentd/events.ts';
+import { RunService } from '../../src/agentd/runs.ts';
+import { RobotdEventBridge } from '../../src/agentd/robotd-event-bridge.ts';
+import { HarnessExecutor } from '../../src/agentd/harness.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '..', '..', 'src', 'agentd');
@@ -48,6 +53,122 @@ check('agentd 生产代码不打开浏览器/本地音频采集', audioCapture.l
 
 const bridge = fs.readFileSync(path.join(SRC, 'robotd-event-bridge.ts'), 'utf8');
 check('事件桥接收 cognitive.request', bridge.includes("case 'cognitive.request'"));
+
+// ---------------------------------------------------------------- 真实调用记录
+// 静态扫描只能证明源码里没有音频字段；这条用真实的 RobotdEventBridge → RunService
+// → HarnessExecutor 跑一次复杂请求，并把实际传给 run / Codex 的输入记录下来。
+{
+  const root = path.resolve(HERE, '..', '..', '..', 'work', 'agentd-input-boundary-test');
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(root, { recursive: true });
+
+  const store = new Store(path.join(root, 'agentd.sqlite'), { log: () => {} });
+  const events = new EventLog(store, loadRegistry(), 'boot-input-boundary');
+  const bridgeCalls = [];
+  const codexCalls = [];
+  const svc = new RunService({
+    store,
+    events,
+    log: () => {},
+    submitUtterance: (input) => {
+      bridgeCalls.push(input);
+      return svc.submitRun({
+        prompt: input.text,
+        source: 'asr',
+        route: 'harness',
+        idempotency_key: `asr:${input.utterance_id}`,
+      });
+    },
+  });
+  const robotdBridge = new RobotdEventBridge({
+    events,
+    store,
+    hooks: { onUtteranceHeard: (input) => svc.dispatchUtterance(input) },
+  });
+
+  robotdBridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-audio-free', aec_erle_db: 30 } });
+  // partial 不应进入 agentd 的 run 路径（它不订阅 speech.partial）。
+  robotdBridge.handle({ type: 'speech.partial', payload: { utterance_id: 'u-audio-free', revision: 1, text: '把桌上' } });
+  robotdBridge.handle({
+    type: 'speech.final',
+    payload: { utterance_id: 'u-audio-free', text: '把桌上的杯子拿过来', stop_reason: 'endpoint' },
+  });
+  robotdBridge.handle({
+    type: 'cognitive.request',
+    payload: {
+      request_id: 'cog-u-audio-free',
+      utterance_id: 'u-audio-free',
+      text: '把桌上的杯子拿过来',
+      context: { source: 'voice', stop_reason: 'endpoint' },
+    },
+  });
+
+  const callJson = JSON.stringify(bridgeCalls);
+  const allowedKeys = new Set(['text', 'utterance_id', 'turn_id', 'speaker_id', 'stop_reason', 'started_at', 'echo']);
+  check('真实桥 → 分发器只发生一次调用', bridgeCalls.length === 1, callJson);
+  check(
+    '调用参数只有文本/标识字段',
+    bridgeCalls[0] ? Object.keys(bridgeCalls[0]).every((k) => allowedKeys.has(k)) : false,
+    callJson,
+  );
+  check(
+    '调用记录中没有 PCM/实时音频/麦克风句柄',
+    !/pcm|realtime|localaudio|microphone|audio_buffer|audio_frame|samples/i.test(callJson),
+    callJson,
+  );
+
+  const runRow = store.one(
+    "SELECT * FROM runs WHERE idempotency_key = 'asr:u-audio-free' ORDER BY rowid DESC LIMIT 1",
+  );
+  check('复杂请求真的建了 run', Boolean(runRow), JSON.stringify(runRow?.status));
+
+  const fakeClient = {
+    startThread() {
+      return {
+        get id() {
+          return null;
+        },
+        async runStreamed(input) {
+          codexCalls.push(input);
+          return {
+            events: (async function* () {
+              yield { type: 'thread.started', thread_id: 'thread-audio-free' };
+              yield { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '好的' } };
+              yield { type: 'turn.completed', usage: {} };
+            })(),
+          };
+        },
+      };
+    },
+    resumeThread() {
+      throw new Error('no resume expected');
+    },
+  };
+  const executor = new HarnessExecutor({
+    runs: svc,
+    store,
+    events,
+    log: () => {},
+    config: {
+      binary: '/bin/true',
+      codexHome: path.join(root, 'codex-home'),
+      workingDirectory: path.join(root, 'workspace'),
+      timeoutMs: 5000,
+    },
+    clientFactory: async () => fakeClient,
+    sink: { write() {} },
+    credentials: () => ({ apiKey: 'sk-test' }),
+  });
+  const outcome = runRow ? await executor.run(runRow.run_id) : 'skipped';
+  const codexJson = JSON.stringify(codexCalls);
+  check('Harness 真的调用了一次模型', codexCalls.length === 1, codexJson);
+  check('模型输入是纯文本', typeof codexCalls[0] === 'string', typeof codexCalls[0]);
+  check('模型输入没有 PCM/实时音频/麦克风句柄', !/pcm|realtime|localaudio|microphone|audio_buffer|audio_frame|samples/i.test(codexJson), codexJson);
+  check('Harness run 正常收尾', outcome === 'succeeded', String(outcome));
+
+  store.close();
+  fs.rmSync(root, { recursive: true, force: true });
+}
 
 console.log('');
 if (failed > 0) {
