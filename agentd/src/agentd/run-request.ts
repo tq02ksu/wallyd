@@ -23,10 +23,11 @@
  * `context` 只给 Harness 消歧，`previous` 只给规则的消歧判断；两者都不落库、不进事件，
  * 拼进 `prompt` 会同时污染 run 记录与事件正文。
  *
- * ## 停止是安全旁路
+ * ## 停止不再由 agentd 快速规则接管（GH-88）
  *
- * `stop_robot` 标了 `protected`：即使已有活动 run，也允许提交并执行；澄清窗口也不能
- * 挡住它。其余请求仍遵守「活动 run 上限 1」，遇忙返回 `E_BUSY`——这里不放宽队列纪律。
+ * voice「停」由 robotd 在音频边界并行完成 Safety Word + SafetyStop。agentd 规则表
+ * 不再注册 `stop_robot`；这里的受保护规则机制只保留给显式注入的自定义规则表。
+ * 常规请求仍遵守「活动 run 上限 1」，遇忙返回 `E_BUSY`。
  *
  * 规则表可通过 `rules` 注入（默认 `FAST_RULES`），让测试能构造缺参/歧义场景而不必
  * 修改生产规则；装配层永远使用默认值。
@@ -331,7 +332,7 @@ export function submitRunRequest(deps: RunRequestDeps, input: RunRequestInput): 
     return issueClarification(deps, input, prompt, specFromMatch(matched, rules));
   }
 
-  // 受保护规则（STOP）是安全旁路：已有活动 run 也允许进入执行。
+  // 显式注入的受保护规则（若有）是安全旁路：已有活动 run 也允许进入执行。
   const isProtected = matched.kind === 'matched' && matched.rule.protected === true;
   if (busy && !isProtected) {
     throw new ApiError('E_BUSY', '已有任务在进行中，请先等待或取消', {
@@ -552,7 +553,7 @@ export function closeClarificationIfCancelled(
   return true;
 }
 
-/** 受保护规则（STOP）判定：用注入的规则表，避免测试规则与生产规则分叉。 */
+/** 受保护规则判定：用注入的规则表，避免测试规则与生产规则分叉。 */
 function isProtectedUtterance(text: string, rules: readonly FastRule[], ctx: RouteContext): boolean {
   const matched = matchRoute(text, ctx, rules);
   return matched.kind === 'matched' && matched.rule.protected === true;

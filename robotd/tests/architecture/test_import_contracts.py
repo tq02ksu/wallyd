@@ -52,9 +52,10 @@ def test_legacy_allowlist_only_shrinks():
 
 
 def test_layers_are_declared_top_to_bottom():
-    """分层顺序是契约本身：api > app > safety > task > motion/device > core > interfaces。"""
+    """分层顺序是契约本身：api > app > input > safety > task > motion/device > core > interfaces。"""
     assert LAYERS[0] == ("robotd.api",)
     assert LAYERS[-1] == ("robotd.interfaces",)
+    assert LAYERS[2] == ("robotd.input",)
     assert ("robotd.motion", "robotd.device") in LAYERS
     for layer in LAYERS:
         for module in layer:

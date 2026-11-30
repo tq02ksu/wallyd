@@ -54,6 +54,7 @@
   "supported_event_types": [
     "*",
     "audio.*",
+    "cognitive.*",
     "device.*",
     "motion.*",
     "safety.*",
@@ -563,6 +564,24 @@
       "required_fields": [
         "utterance_id",
         "text"
+      ]
+    },
+    {
+      "type": "cognitive.request",
+      "category": "cognitive",
+      "no_state": true,
+      "payload_ref": null,
+      "payload_fields": [
+        "request_id",
+        "utterance_id",
+        "text",
+        "context"
+      ],
+      "required_fields": [
+        "request_id",
+        "utterance_id",
+        "text",
+        "context"
       ]
     },
     {

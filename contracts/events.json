@@ -455,6 +455,34 @@
       }
     },
     {
+      "type": "cognitive.request",
+      "category": "cognitive",
+      "no_state": true,
+      "payload": {
+        "request_id": {
+          "type": "string",
+          "required": true,
+          "notes": "robotd 本地生成的请求标识；与 utterance_id 一起用于幂等与审计。"
+        },
+        "utterance_id": {
+          "type": "string",
+          "required": true,
+          "notes": "产生该请求的语音轮次。与 speech.final 使用同一个边界音频的 utterance_id。"
+        },
+        "text": {
+          "type": "string",
+          "required": true,
+          "notes": "经过 robotd 本地路由判定为复杂的结构化文本；不含音频或 PCM。"
+        },
+        "context": {
+          "type": "object",
+          "required": true,
+          "notes": "结构化上下文（source/stop_reason 等）；不得携带音频帧、麦克风句柄或设备原语。"
+        }
+      },
+      "notes": "robotd 只有在本地 Safety Word / 简单移动路由都不接管时才发出本事件。agentd 用它进入 run 提交路径；speech.final 仍只是音频事实。"
+    },
+    {
       "type": "speech.ignored",
       "category": "speech",
       "no_state": true,

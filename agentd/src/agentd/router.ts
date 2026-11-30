@@ -7,7 +7,7 @@
  * 于是快速路由等于不存在：说「停」也要先过一遍模型。规格（`docs/spec/agentd-functional-design.md`
  * §3.1）要求的是**确定性优先**：
  *
- * - 「停止」走受保护的优先路径，不等模型；
+ * - Voice「停」不在 agentd：robotd 在音频边界并行完成 Safety Word 与本地停止；
  * - 只有**唯一匹配且前提满足**时才快速执行；
  * - 缺参 / 歧义 / 规则冲突 → 澄清，**不按「第一条命中」执行**；
  * - 无匹配 → Harness。
@@ -22,7 +22,7 @@
  *    不做无边界子串匹配；参数只从 `slots` 的捕获组取，缺必填槽就澄清。
  * 4. **否定按作用域判断**：`别` / `不要` 只有在**紧邻动词**时才算否定
  *    （`别停`、`先别动`），句首/句中的语气词不算（`别着急，走过来`）。
- *    受保护规则（STOP）不接受这种放宽：命中时按整句判断，安全优先。
+ *    受保护规则不接受这种放宽：命中时按整句判断，安全优先。
  *    拦下的原因要能分清楚（`BlockedReason`）：语义否定 ≠ 疑问 ≠ 词边界保护。
  * 5. **命中要留痕**：返回稳定的 `id@version`，写进 run 的 `fast_rule`，可追溯是哪个版本做的决定。
  *    停用规则不改写历史——历史记录的是当时命中的那条。
@@ -71,9 +71,8 @@ export interface BlockedHit {
 /**
  * 守卫拦下一次命中的原因。三者都要拦，但**不能共用一个出口**：
  *
- * - `negation`：语义否定——否定词紧贴动词（`别停`、`不要停下来`），
- *   或受保护规则命中时整句出现否定（`别着急，停`）；
- * - `question`：疑问——目前只对受保护规则生效（`能不能停`）；执行它等于替用户猜；
+ * - `negation`：语义否定——否定词紧贴动词（`别动`、`不要跟着我`）；
+ * - `question`：疑问——受保护规则仍拒绝整体疑问；agentd 当前没有 stop 快速规则；
  * - `prefix`：词边界保护——动词前还有别的内容（`继续停止`、`拿过来`、`停止跟着我`），
  *   说明这个动词不是从独立分句开始的，「停止」可能只是别的词的一部分。
  *
@@ -216,22 +215,10 @@ export const SLOW_DOWN_RATIO = 0.5;
  * 只放**高确定性**的少量指令；场景需求明确后按 §3.1「增量扩展」补，
  * 每条新增都要过正例 / 反例 / 否定 / 歧义测试。
  *
- * 版本纪律：`stop_robot` 保持 `@1` 不动——已经写进 run 历史的是 `stop_robot@1`，
- * 改版本号会让历史记录指向另一套语义。新增规则各自从 `@1` 开始。
+ * 版本纪律：新增规则各自从 `@1` 开始；已经写进历史的规则 id@version 不原地改语义。
+ * GH-88 起 voice STOP 不在本表（robotd SafetyWordMonitor 拥有权威路径）。
  */
 export const FAST_RULES: readonly FastRule[] = [
-  {
-    // 停止是安全旁路：不等模型、不排队、不受「忙」限制。
-    // 这里用 `^停` 而不是精确匹配，是因为 ASR 常带尾巴（「停下来」「停止」「停一下」）；
-    // 但**必须**排除「不要停」「别停」这类否定 —— 受保护规则按整句判断（sentence）。
-    id: 'stop_robot',
-    version: 1,
-    capability: 'robot_stop',
-    protected: true,
-    negationScope: 'sentence',
-    summary: '停止机器人',
-    patterns: [/^(停下来|停止|快停|停一下|立即停止|紧急停止)$/u, /^停$/u],
-  },
   {
     // 「跟着我走」/「跟紧点」→ robot_follow。目标必须可靠绑定（`target_track_id`），
     // 绑不上就澄清，绝不拿「我」去猜一条 track（规格 §3.1）。
@@ -349,8 +336,8 @@ function guarded(rule: FastRule, text: string, m: RegExpMatchArray): BlockedReas
  *
  * 顺序纪律：
  * 1. 逐条求命中，并各自过否定/疑问守卫（作用域由规则声明，受保护规则恒为整句）；
- * 2. 受保护规则（STOP）单独一轮：命中即决，不让扩展规则延迟它；
- *    被否定的受保护命中一律 `none`——不把「停」的意图转给别的规则；
+ * 2. 受保护规则单独一轮：命中即决，不让扩展规则延迟它；
+ *    被否定的受保护命中一律 `none`；
  * 3. 其余规则求候选集：0 条 → none；1 条 → 查参数与前提；≥2 条 → ambiguous。
  */
 export function matchRoute(rawText: string, ctx: RouteContext, rules: readonly FastRule[] = FAST_RULES): MatchResult {
@@ -403,10 +390,9 @@ export function matchRoute(rawText: string, ctx: RouteContext, rules: readonly F
 }
 
 /**
- * 这句话是否命中受保护规则（当前只有 STOP）。
- *
- * 语音分发器用它把「停止」从忙判定里放行：停止是安全旁路，语音不能比
- * `POST /api/run` 更弱。判断复用同一张规则表，不另写一份停止词表。
+ * 这句话是否命中受保护规则。GH-88 之后 voice STOP 由 robotd 的
+ * `SafetyWordMonitor` 在音频边界完成，agentd 规则表不再包含 `robot_stop`；
+ * 保留该函数是为了自定义规则表与既有忙/澄清语义仍能识别受保护命中。
  */
 export function isProtectedUtterance(rawText: string): boolean {
   const matched = matchRoute(rawText, { available: null, busy: true, speaking: false }, FAST_RULES);

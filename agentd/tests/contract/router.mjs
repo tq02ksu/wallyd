@@ -71,8 +71,8 @@ console.log('— 能力名必须出现在 mcp-tools.json（漂移即红）');
   const missing = FAST_RULES.filter((r) => !names.has(r.capability)).map((r) => `${r.id} → ${r.capability}`);
   check('0 条能力名不在 mcp-tools.json 里', missing.length === 0, missing.join('; '));
   check(
-    '规则用到的运动能力都已发布（robot_stop / robot_follow）',
-    names.has('robot_stop') && names.has('robot_follow'),
+    '规则用到的运动能力都已发布（robot_follow）',
+    names.has('robot_follow'),
     [...names].join(','),
   );
 }
@@ -124,12 +124,10 @@ console.log('— GH-12：slow_down 只映射已发布能力与真实参数');
   check('速度上限与契约一致', MAX_FOLLOW_SPEED_MPS === speed.maximum, `${MAX_FOLLOW_SPEED_MPS} vs ${speed.maximum}`);
 }
 
-console.log('— 安全底线：受保护的停止规则仍在，且映射无审批的 robot_stop');
+console.log('— 安全底线：agentd 不再拥有语音 stop 快速规则，robot_stop 仍无逐动作审批');
 {
   const stop = FAST_RULES.find((r) => r.id === 'stop_robot');
-  check('存在 stop_robot', Boolean(stop));
-  check('stop_robot 受保护', stop?.protected === true);
-  check('stop_robot 映射 robot_stop', stop?.capability === 'robot_stop', stop?.capability);
+  check('不存在 stop_robot（GH-88：停归 robotd 本地 Safety Word）', !stop);
   // 与 service.ts 的判定同源：字段存在即需审批。
   const needsApproval = (tool) => tool != null && 'approvalParams' in tool;
   check('robot_stop 不需要审批（与契约一致）', !needsApproval(byName.get('robot_stop')));

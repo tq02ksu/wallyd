@@ -140,6 +140,13 @@ function say(utteranceId, text, { startedAt, erle } = {}) {
   const ts = startedAt ?? new Date(opens + 1000).toISOString();
   feed('speech.started', { utterance_id: utteranceId, aec_erle_db: erle }, ts);
   feed('speech.final', { utterance_id: utteranceId, text, stop_reason: 'endpoint' });
+  // GH-88：final 只提供音频/回声事实；复杂文本由 robotd 的 cognitive.request 触发。
+  feed('cognitive.request', {
+    request_id: `cog-${utteranceId}`,
+    utterance_id: utteranceId,
+    text,
+    context: { source: 'voice', stop_reason: 'endpoint' },
+  });
 }
 
 console.log('— 判据 1：确认 → approved → executing');

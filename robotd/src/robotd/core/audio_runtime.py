@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.types import DeviceStatus, now_ms
-from ..interfaces.ports import TaskCompletionPort
+from ..interfaces.ports import SpeechInputPort, TaskCompletionPort
 
 log = logging.getLogger("robotd.audio")
 
@@ -157,6 +157,7 @@ class AudioRuntime:
         now: Callable[[], int] | None = None,
         schedule: Callable[[int, Callable[[], None]], Any] | None = None,
         completion: TaskCompletionPort | None = None,
+        input: SpeechInputPort | None = None,
     ) -> None:
         self._emit = emit
         self._lock = threading.RLock()
@@ -189,6 +190,8 @@ class AudioRuntime:
         #: 音频会话结束端口（由 Composition Root 注入 Task Executive）。
         #: 音频层只报事实；任务该转成什么状态不由本层决定。
         self.completion = completion
+        #: robotd 本地输入路由（GH-88）。核心层只转发事实，不判定 Safety Word 或任务。
+        self.input = input
         #: 两轮之间的最小间隔（robotd 侧防抖），可注入小值 / 0 做反向验证。
         self.inter_utterance_ms = max(0, int(inter_utterance_ms))
         self.auto_idle_timeout_ms = max(0, int(auto_idle_timeout_ms))
@@ -212,6 +215,10 @@ class AudioRuntime:
     def detach(self) -> None:
         with self._lock:
             self.bridge = None
+
+    def attach_input(self, input: SpeechInputPort | None) -> None:
+        with self._lock:
+            self.input = input
 
     @property
     def bridge_status(self) -> DeviceStatus:
@@ -606,6 +613,16 @@ class AudioRuntime:
             self._schedule_resume()
             self.emit_state()
             return
+        if name == "safety_word":
+            # 可选的桥内本地词命中事实。它和 ASR 共用同一条处理后音频，不是第二支麦克风。
+            input_port = self.input
+            if input_port is not None:
+                utterance_id = str(ev.get("utterance_id") or "")
+                text = str(ev.get("text") or ev.get("phrase") or "")
+                revision = _int(ev.get("revision"))
+                if utterance_id and text:
+                    input_port.safety_word(utterance_id, text, revision)
+            return
         if name == "ready":
             self._adopt_auto_utterance(ev)
             return
@@ -638,6 +655,9 @@ class AudioRuntime:
                 self._on_vad_speech(ev)
             return
         if name == "partial":
+            partial_text = ""
+            uid = ""
+            revision = 0
             with self._lock:
                 utt = self._utterance_for(ev)
                 if utt is None:
@@ -646,10 +666,14 @@ class AudioRuntime:
                 utt.partial = str(ev.get("text") or "")
                 revision = utt.revision
                 uid = utt.utterance_id
+                partial_text = utt.partial
             self._emit(
                 "speech.partial",
-                {"utterance_id": uid, "revision": revision, "text": self.utt.partial if self.utt else ""},
+                {"utterance_id": uid, "revision": revision, "text": partial_text},
             )
+            input_port = self.input
+            if input_port is not None:
+                input_port.utterance_partial(uid, revision, partial_text)
             return
         if name == "endpoint":
             with self._lock:
@@ -1031,6 +1055,9 @@ class AudioRuntime:
                 "no_speech": no_speech,
             },
         )
+        input_port = self.input
+        if input_port is not None:
+            input_port.utterance_final(utt.utterance_id, text, stop_reason, no_speech)
         failed = stop_reason in {"engine_unavailable", "engine_error"}
         if failed:
             # 引擎不可用不会因重试自愈；停掉自动续听，等显式 listen 再恢复。

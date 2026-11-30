@@ -24,6 +24,10 @@ runs in parallel with ASR and does not wait for `speech.final`. Simple known
 commands stay local. Only complex text/context requests are forwarded to agentd;
 baseline requests contain no live audio or microphone PCM. Codex audio capability
 availability is not a WALLY dependency and Codex never owns the microphone.
+The forwarded event is `cognitive.request {request_id, utterance_id, text,
+context}`; `speech.final` remains an audio fact and is not itself an execution
+command in agentd. See [GH-88](../design/GH-88.md) for the local detection and
+routing decisions.
 
 The existing OpenAPI-derived tool generator is an implementation aid, not a rule
 that every route or internal module becomes an agent tool. New tools must be

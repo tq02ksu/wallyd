@@ -3,7 +3,7 @@
  *
  * 覆盖 GH-27 的核心约定：
  *   - 澄清 / 歧义**不创建 run**，因此不占活动名额，也不会留下永不推进的 run；
- *   - 受保护的停止规则是安全旁路：忙的时候「停」仍能进路由并执行；
+ *   - GH-88 后 voice「停」不再由 agentd 快速规则接管（robotd 音频边界负责）；
  *   - 其余请求仍遵守「活动 run 上限 1」。
  *
  * 这里直接调用装配层使用的 `submitRunRequest`，不监听端口：沙箱不允许 `listen`，
@@ -79,11 +79,10 @@ check('写了 route.clarify 事件', cev.length === 1, cev.map((e) => e.type).jo
 check('澄清事件可读', cev[0]?.title === '没听明白要做什么' && !cev[0].summary.includes('{'), JSON.stringify(cev[0]?.summary));
 check('澄清事件建议无占位符', typeof cev[0]?.advice === 'string' && cev[0].advice.length > 0 && !cev[0].advice.includes('{'), JSON.stringify(cev[0]?.advice));
 
-console.log('— 澄清之后紧接着「停」必须能执行');
-const stop = submitRunRequest(deps, { prompt: '停' });
-check('「停」不是 E_BUSY', stop.route === 'fast' && typeof stop.run_id === 'string', JSON.stringify(stop));
-check('「停」被真正下发', executed.at(-1)?.capability === 'robot_stop', JSON.stringify(executed.at(-1)));
-svc.cancelRun(stop.run_id, '测试收尾');
+console.log('— 澄清不留下活动 run：紧接着的请求能正常建 run');
+const afterClarify = submitRunRequest(deps, { prompt: '去厨房看看' });
+check('澄清后普通请求可受理', afterClarify.route === 'harness' && typeof afterClarify.run_id === 'string', JSON.stringify(afterClarify));
+svc.cancelRun(afterClarify.run_id, '测试收尾');
 check('收尾后无活动 run', svc.activeRun() === null, JSON.stringify(svc.activeRun()));
 
 console.log('— 连续 3 次澄清不留卡住的 run');
@@ -97,20 +96,18 @@ check('澄清事件带会话', clarifyEvents()[0]?.session_id === s.session_id, 
 const sess = svc.getSession(s.session_id, null, 50);
 check('澄清的话仍进会话历史', sess.messages.filter((m) => m.text === '过来').length === 3, JSON.stringify(sess.messages));
 
-console.log('— 忙的时候：普通请求仍 409，「停」仍可达');
+console.log('— 忙的时候：普通请求仍 409，agentd 不再给「停」开旁路');
 const active = svc.submitRun({ prompt: '等模型理解', route: 'harness' });
 // 模拟「已识别目标、等审批」的等待状态：它同样是非终态、同样占用活动名额。
 svc.transition(active.run_id, 'waiting_confirmation', { reason: 'approval_required' });
 check('普通请求遇忙 E_BUSY', expectApi(() => submitRunRequest(deps, { prompt: '去厨房看看' }), 'E_BUSY') === 'ok');
 check('waiting_confirmation 也算活动 run', svc.activeRun()?.run_id === active.run_id, JSON.stringify(svc.activeRun()));
-const stopBusy = submitRunRequest(deps, { prompt: '停' });
-check('忙时「停」不被 E_BUSY 拦住', stopBusy.route === 'fast' && typeof stopBusy.run_id === 'string', JSON.stringify(stopBusy));
-check('忙时「停」真的下发', executed.at(-1)?.capability === 'robot_stop', JSON.stringify(executed.at(-1)));
+check('「停」不再是 agentd 受保护快速规则', !FAST_RULES.some((r) => r.id === 'stop_robot'));
+check('忙时文本「停」不会被 agentd 执行', expectApi(() => submitRunRequest(deps, { prompt: '停' }), 'E_BUSY') === 'ok');
 const activeBeforeClarify = svc.activeRun()?.run_id;
 const clarifyWhileBusy = submitRunRequest(deps, { prompt: '过来' });
 check('忙时澄清也不报 E_BUSY', clarifyWhileBusy.route === 'clarified', JSON.stringify(clarifyWhileBusy));
 check('忙时澄清没有增加活动 run', svc.activeRun()?.run_id === activeBeforeClarify);
-svc.cancelRun(stopBusy.run_id, '测试收尾');
 svc.cancelRun(active.run_id, '测试收尾');
 
 console.log('— 歧义同样不建 run');
@@ -141,7 +138,7 @@ console.log('— 普通复杂指令也交给 Harness，而不是停在 accepted'
 const complex = submitRunRequest(deps, { prompt: '去厨房看看有没有人' });
 check('route=harness', complex.route === 'harness', JSON.stringify(complex));
 check('harness 执行器收到同一个 run_id', harnessExecuted.at(-1)?.runId === complex.run_id, JSON.stringify(harnessExecuted));
-check('两次 harness 都触发了执行', harnessExecuted.length === 2, String(harnessExecuted.length));
+check('三次 harness 都触发了执行', harnessExecuted.length === 3, String(harnessExecuted.length));
 if (complex.run_id) svc.cancelRun(complex.run_id, '测试收尾');
 
 console.log('— 会话上下文只传给 Harness，不进 run.prompt 与事件');
@@ -272,14 +269,8 @@ check('GH-49 非收尾词不动窗口', (() => {
   return untouched;
 })(), JSON.stringify(window.current()));
 
-console.log('— GH-49 判据 5：澄清期间说「停」仍走 STOP 旁路');
-submitRunRequest(wdeps, { prompt: '过来', source: 'asr' });
-const cw5 = submitRunRequest(wdeps, { prompt: '停', source: 'asr' });
-check('GH-49 澄清期间「停」route=fast', cw5.route === 'fast' && cw5.fast_rule === 'stop_robot@1', JSON.stringify(cw5));
-check('GH-49 澄清期间「停」真的下发', wExecuted.at(-1)?.capability === 'robot_stop', JSON.stringify(wExecuted.at(-1)));
-check('GH-49 「停」关窗并留原因', wClarifyEvents()[0]?.data?.reason === 'stop', JSON.stringify(wClarifyEvents()[0]?.data));
-check('GH-49 「停」不拼接上一句', wRunAcceptedRaw()[0]?.prompt === '停', JSON.stringify(wRunAcceptedRaw()[0]));
-wsvc.cancelRun(cw5.run_id, '测试收尾');
+console.log('— GH-49/GH-88：澄清期间 voice「停」不再进入 agentd 快速规则');
+check('agentd 规则表没有 stop_robot', !FAST_RULES.some((r) => r.id === 'stop_robot'));
 
 console.log('— GH-49 判据 6：澄清不占活动名额，完整指令正常建 run');
 submitRunRequest(wdeps, { prompt: '过来', source: 'asr' });

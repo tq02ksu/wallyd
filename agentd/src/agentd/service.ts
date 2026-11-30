@@ -603,7 +603,7 @@ export async function createRuntime(
           : undefined;
 
       // 「一句话 → run 还是澄清」的决策在 run-request.ts：
-      // 澄清不建 run（否则会留下永不推进的活动任务），受保护的 STOP 不受忙限制。
+      // 澄清不建 run（否则会留下永不推进的活动任务）；voice STOP 已在 robotd 本地完成。
       // `fast_args` 是装配层内部字段（记回合上下文用），不属于 `RunAccepted` 契约响应。
       const { fast_args: _fastArgs, ...accepted } = submitRunRequest(buildRunRequestDeps(), {
         prompt,
@@ -683,8 +683,8 @@ export async function createRuntime(
       runs.transition(runId, 'executing');
       // 步骤与工具调用都要落库：界面靠它们显示「实际做了什么」，
       // 只有状态没有步骤会出现「succeeded 但看不出执行过什么」。
-      // 停止来源由 agentd 只做**标注**，安全判定仍在 robotd；语音「停」与 API 停止
-      // 必须能区分，上层判据只读 cause。
+      // 停止来源由 agentd 只做**标注**，安全判定仍在 robotd；agentd 正常路径
+      // 不再为 voice「停」创建 run，但 API/自定义工具调用仍保留结构化 cause。
       const runRow = runs.getRunRow(runId);
       const callArgs: Record<string, unknown> =
         capability === 'robot_stop'
