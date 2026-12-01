@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from ..core.audio_runtime import INTERRUPTED_STOP_REASONS
 from ..core.errors import ErrorCode, RobotdError
 from ..task.executive import TaskExecutive
 from .safety_word import DEFAULT_SAFETY_WORD_CONFIRM_MS, SafetyWordMonitor
@@ -26,6 +27,7 @@ from .safety_word import DEFAULT_SAFETY_WORD_CONFIRM_MS, SafetyWordMonitor
 log = logging.getLogger("robotd.input.router")
 
 _TRAILING = re.compile(r"[。．.！!？?，,、\s]+$")
+
 #: 设计文档 D4 授权的方向词。不扩同义词：``向前``、``向前移动``、``往后移动``
 #: 等未列出的表达一律留在 CognitiveRequest 一侧，避免本地动作面悄悄变宽。
 _MOVE_COMMAND = re.compile(
@@ -120,9 +122,8 @@ class VoiceInputRouter:
         text: str,
         stop_reason: str | None,
         no_speech: bool,
-        *,
-        interrupted: bool = False,
     ) -> None:
+        interrupted = stop_reason in INTERRUPTED_STOP_REASONS
         clean = str(text or "").strip()
         if not clean:
             # 空 final / no_speech 不产生动作，但必须撤销同一轮 partial 的待确认命中。

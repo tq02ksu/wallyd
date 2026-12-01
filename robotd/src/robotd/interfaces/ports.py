@@ -62,8 +62,6 @@ class SpeechInputPort(Protocol):
         text: str,
         stop_reason: str | None,
         no_speech: bool,
-        *,
-        interrupted: bool = False,
     ) -> None: ...
 
     def safety_word(self, utterance_id: str, text: str, revision: int | None = None) -> None: ...

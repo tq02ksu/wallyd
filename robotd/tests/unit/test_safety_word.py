@@ -10,8 +10,11 @@ import pytest
 
 from robotd.input.safety_word import (
     DEFAULT_SAFETY_WORD_CONFIRM_MS,
+    NEGATION,
+    QUESTION,
     SAFETY_WORDS,
     SafetyWordMonitor,
+    _TRAILING_PARTICLES,
     classify_safety_word,
 )
 
@@ -100,6 +103,45 @@ def test_bridge_safety_lexicon_matches_robotd_authoritative_list():
     assert match is not None, "Swift 桥里找不到 SafetyWordGate.lexicon"
     bridge_words = set(re.findall(r'"([^"]+)"', match.group(1)))
     assert bridge_words == set(SAFETY_WORDS)
+
+
+def _swift_safety_gate_body() -> str:
+    source = (Path(__file__).resolve().parents[3] / "scripts" / "mac_speech.swift").read_text(
+        encoding="utf-8"
+    )
+    return source.split("struct SafetyWordGate {", 1)[1].split("\n}\n", 1)[0]
+
+
+def _python_alternatives(pattern: re.Pattern[str]) -> set[str]:
+    match = re.search(r"\(\?:([^()]*)\)", pattern.pattern)
+    assert match is not None, f"找不到正则择一列表：{pattern.pattern}"
+    return set(match.group(1).split("|"))
+
+
+def test_bridge_safety_guards_match_robotd_normalisation():
+    """桥侧词表副本的否定/疑问/语气词守卫不能比 robotd 更宽，也不能更窄。
+
+    词表本身有上面那条防漂移测试；这里钉住同样的守卫集合与归一顺序。桥只决定
+    「何时上报事实」，robotd 仍会复核，所以更宽会制造无谓的复核流量，更窄则会
+    让真话停不上来。
+    """
+    body = _swift_safety_gate_body()
+
+    particles = re.search(r'trailingParticle: Set<Character> = Set\("([^"]*)"\)', body)
+    assert particles is not None, "Swift 桥里找不到 trailingParticle"
+    assert set(particles.group(1)) == _python_alternatives(_TRAILING_PARTICLES)
+
+    for swift_name, python_pattern in (("negation", NEGATION), ("question", QUESTION)):
+        swift_list = re.search(rf"{swift_name}: \[String\] = \[(.*?)\]", body, re.S)
+        assert swift_list is not None, f"Swift 桥里找不到 {swift_name}"
+        assert set(re.findall(r'"([^"]+)"', swift_list.group(1))) == _python_alternatives(python_pattern)
+
+    # 归一口径：先剥句末标点，再剥**一个**授权语气词。顺序反了会把「停。吧」
+    # 归一到「停」，放宽词表。
+    punct_at = body.index("trailingPunct.contains")
+    particle_at = body.index("trailingParticle.contains")
+    assert punct_at < particle_at
+    assert body.count("trailingParticle.contains") == 1
 
 
 def test_partial_safety_word_waits_for_short_confirmation_and_stops_without_final():

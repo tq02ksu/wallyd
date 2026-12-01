@@ -84,8 +84,10 @@ SESSION_THINKING = "thinking"
 SESSION_SPEAKING = "speaking"
 
 #: 被外部终止的轮次终态（barge-in / 取消 / 静音 / 桥退出）。这些 final 即使带了
-#: 部分文本也不是一次完成的话：下游只做审计与 Safety Word 监视，绝不重新生成任务或
-#: ``cognitive.request``。判定留在 AudioRuntime，输入路由只收一个语义布尔。
+#: 部分文本也不是一次完成的话：输入路由只做 Safety Word 监视与上游审计，绝不重新
+#: 生成任务或 ``cognitive.request``。定义放在这里（GH-5 的「打断判定单点」门禁），
+#: 但判定本身在 :class:`robotd.input.router.VoiceInputRouter`：调用方只能传原始
+#: ``stop_reason``，无法用额外布尔关掉这道闸。
 INTERRUPTED_STOP_REASONS: frozenset[str] = frozenset(
     {"cancelled", "muted", "interrupted", "barge_in", "user_cancel", "bridge_exit"}
 )
@@ -1067,13 +1069,9 @@ class AudioRuntime:
         )
         input_port = self.input
         if input_port is not None:
-            input_port.utterance_final(
-                utt.utterance_id,
-                text,
-                stop_reason,
-                no_speech,
-                interrupted=stop_reason in INTERRUPTED_STOP_REASONS,
-            )
+            # 中断终态（barge_in/cancelled/muted…）的判定归输入路由：它只做审计与
+            # Safety Word 监视，不会把被中断的一轮重新变成任务或 cognitive.request。
+            input_port.utterance_final(utt.utterance_id, text, stop_reason, no_speech)
         failed = stop_reason in {"engine_unavailable", "engine_error"}
         if failed:
             # 引擎不可用不会因重试自愈；停掉自动续听，等显式 listen 再恢复。

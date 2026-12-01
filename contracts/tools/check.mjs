@@ -92,6 +92,35 @@ for (const ev of events.events ?? []) {
   if (/^board\./.test(ev.type)) semantic.push(`events.json 登记了原始串口行事件 ${ev.type}（应留在 debug 旁路）`);
 }
 
+// 2.2b 每个事件类别必须在 docs/spec/robotd-interface-contract.md §6.2 的类别表出现。
+// events.json 的 notes 要求新增事件同步更新该表；把它变成门禁，避免 GH-88 的
+// cognitive.request 那类「契约加了、文档没加」回归。类别只需至少一个具体事件名出现。
+{
+  const docPath = path.join(ROOT, '..', 'docs', 'spec', 'robotd-interface-contract.md');
+  const doc = fs.existsSync(docPath) ? fs.readFileSync(docPath, 'utf8') : '';
+  const start = doc.indexOf('### 6.2');
+  const end = start === -1 ? -1 : doc.indexOf('\n## ', start);
+  const section = start === -1 ? '' : doc.slice(start, end === -1 ? undefined : end);
+  if (!section) {
+    semantic.push('docs/spec/robotd-interface-contract.md 找不到 §6.2 事件类别表：契约类别无法核对');
+  } else {
+    const byCategory = new Map();
+    for (const ev of events.events ?? []) {
+      if (!ev.category) continue;
+      if (!byCategory.has(ev.category)) byCategory.set(ev.category, []);
+      byCategory.get(ev.category).push(ev.type);
+    }
+    for (const [category, types] of byCategory) {
+      if (!types.some((t) => section.includes(t))) {
+        semantic.push(
+          `§6.2 类别表漏了 category=${category}（${types.slice(0, 3).join(', ')}）；` +
+            '新增事件必须同步更新事件类别表',
+        );
+      }
+    }
+  }
+}
+
 // 2.3 状态快照必须有 event_seq；Task.state 必须含 accepted
 const stateReq = spec.components?.schemas?.RobotState?.required ?? [];
 if (!stateReq.includes('event_seq')) semantic.push('RobotState.required 缺 event_seq（WS 游标无法建立）');
