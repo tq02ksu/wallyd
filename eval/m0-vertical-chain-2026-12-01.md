@@ -33,8 +33,8 @@ evidence_level: L3
 | 运动中 stop 幂等，停止后无新运动帧 | PASS | 阶段 3：两次 stop 都是 `requested/board_ack=null`，任务逐字段不变，帧数不增 |
 | 阻断 `speech.final` 时 Safety Word 仍触发 Safety Stop | PASS | 阶段 4：partial + 确认窗口（0 条 final）与桥并行 `safety_word` 两条入口都停车并冻结帧 |
 | 证据分账（目标要求「同一条链上验证」） | PASS | 阶段 7：七条终态路径一张表，见下 |
-| 关闭 agentd/Codex 后本地输入/Stop/任务/TTS 可用，基线无麦克风 PCM | PASS（robotd 侧 L3 + agentd 侧 L2/真实调用记录） | 阶段 6 + agentd `input-boundary.mjs` |
-| import-linter、robotd、contract、agentd 门禁 | 见「门禁原始输出」；沙箱内无法安装依赖的项已标注为环境失败 | 下节原文 |
+| 关闭 agentd/Codex 后本地输入/Stop/任务/TTS 可用，基线无麦克风 PCM | PASS（robotd 侧 L3 + agentd 侧真实调用记录） | 阶段 6 + agentd `input-boundary.mjs` |
+| import-linter、robotd、contract、agentd 门禁 | PASS（本地可执行项 + CI 四 lane） | 「门禁原始输出」逐项原文；沙箱缺 CPython 3.11 / 回环监听，由 PR #99 CI 覆盖 |
 | 不得写成 L4、不得关闭 #80/#51 | 遵守 | 本文全部为 L3 |
 
 设计口径与判据映射见 [GH-90 设计](../docs/design/GH-90.md)。
@@ -59,6 +59,11 @@ evidence_level: L3
   与用例顺序（并在记录里写明），**没有放宽任何产品行为或断言**。
 - 计时相关断言（stop/终态后 0.2 s 帧冻结、Safety Word 150 ms 确认窗口）连续
   5 次运行 14 条用例全部通过，未见抖动。
+- 取证脚本不是「恒真打印」：把 `motion.done` 的 `evidence` 期望从
+  `board_reported` 改成 `unknown` 后，脚本以 `RESULT: FAIL (1 项)`、退出码 1 结束。
+- 证据不依赖工作树残留：`git archive HEAD`（`c14ae9a`）解包到空目录（无 `.git`、
+  `node_modules`、`work/`、`__pycache__`）后复跑，链脚本 `RESULT: PASS`，14 条
+  集成用例 `[100%]`。
 
 ## 环境
 
@@ -203,11 +208,13 @@ RESULT: PASS — 全部判据在 fake transport 上成立（L3）
 的两条；安全停止/取消/失败一律 `unknown`——这就是「停下来了」不等于「到目标了」、
 「字节写成功」不等于「物理已停」的机器可读形式。
 
-## 门禁原始输出
+## 门禁原始输出（当前容器复核，2026-12-01）
 
-> 沙箱限制：本环境没有网络、没有 CPython 3.11、`HOME` 下的 uv 缓存只读，
-> 因此 `uv run --locked …` 形式的机器人 lane 与需要 `listen()` 的 HTTP 用例无法执行。
-> 逐项给出原文与基线对比，**不把环境失败写成通过**。
+> 运行环境：`python3` 3.10.12。沙箱没有可执行的 CPython 3.11，因此复用主仓库
+> `robotd/.venv` 的 3.11 `site-packages`（pytest 9 / ruff）并把该 venv 的 `ruff`
+> 二进制直接用于格式与 lint；pytest 9 在 3.10 下另需一个 `exceptiongroup` 兼容
+> shim，CI 的 3.11 不使用它。`uv run --locked …` 因 `HOME` 下的 uv 缓存只读无法
+> 启动，故逐条执行等价命令。失败项都给基线对比，**不把环境失败写成通过**。
 
 ### contract
 
@@ -240,252 +247,61 @@ $ (cd robotd && ruff check --config pyproject.toml ../src ../eval ../firmware)
 All checks passed!
 ```
 
-### robotd：pytest
-
-```text
-$ (cd robotd && python3 -m pytest)        # 本分支，含 GH-90 新用例
-10 failed, 674 passed, 34 errors in 35.67s
-
-$ (cd robotd && python3 -m pytest --ignore=tests/integration/test_m0_vertical_chain.py)
-10 failed, 660 passed, 34 errors in 32.13s
-```
-
-44 条失败/错误在两次运行中**完全同一组**，全部是沙箱禁止 `socket.listen()`：
-
-```text
-E       PermissionError: [Errno 1] Operation not permitted
-/usr/lib/python3.10/socket.py:232: PermissionError
-
-tests/contract/test_approval_gate.py  … 9 FAILED
-tests/integration/test_api_http.py    … 1 FAILED + 34 ERROR
-```
-
-GH-90 的 14 条用例全部通过（同一解释器、同一 PATH）：
+### robotd：GH-90 十四条例
 
 ```text
 $ (cd robotd && python3 -m pytest tests/integration/test_m0_vertical_chain.py -q)
 ..............                                                           [100%]
-
-$ (cd robotd && python3 -m pytest tests/integration/test_serial_motion_vertical.py \
-    tests/integration/test_voice_input_boundary.py \
-    tests/integration/test_task_move_vertical.py \
-    tests/integration/test_runtime_governance.py -q)
-........................................................                 [100%]
+# 14 条用例；本轮连续 3 次全部通过
 ```
 
-### robotd lane（`uv run`）
+### robotd：全量 pytest（沙箱受限）
 
 ```text
-$ bash scripts/ci/run-gates.sh
-[1/5] static checks
-…（见下节静态门禁，通过）
-[2/5] Python robot runtime checks and tests
-[robotd] import contracts
-error: Could not acquire lock
-  Caused by: Could not create temporary file
-  Caused by: Read-only file system (os error 30) at path "/data/agent-dev/.cache/uv/.tmpA0qWOh"
+$ (cd robotd && python3 -m pytest --tb=no -q)        # 本分支
+10 failed, 674 passed, 34 errors
+# pytest 9 + 3.10 shim 不打印末行统计；计数来自 short summary：
+# 10 个 FAILED = test_approval_gate.py 9 + test_api_http.py 1
+# 34 个 ERROR 全在 test_api_http.py，traceback 停在 socket.listen → PermissionError
 ```
 
-这是沙箱把 `HOME=/data/agent-dev` 与其 uv 缓存挂成只读导致的，和本分支改动无关：
-同一命令在任何未改动的分支上都会在这里停下。等价工具已直接执行（上两节）。
+这两个文件本分支未改动，且同一解释器在 `origin/main`（`d6496dc`）上得到同一集合：
+
+```text
+$ git diff d6496dc -- robotd/tests/contract/test_approval_gate.py \
+    robotd/tests/integration/test_api_http.py
+（无输出）
+
+$ (cd <origin/main d6496dc 解包目录>/robotd && python3 -m pytest \
+    tests/contract/test_approval_gate.py tests/integration/test_api_http.py -q)
+10 failed, 4 passed, 34 errors
+```
 
 ### agentd
 
 ```text
 $ npm --prefix agentd run typecheck
-> tsc --noEmit                      # 退出码 0
-
-$ npm --prefix agentd test
-…（typecheck 通过，单元套件共 1024 条 ok，直到）
-tests/unit/http.mjs:
-Error: listen EPERM: operation not permitted 127.0.0.1
-```
-
-同样是沙箱 `listen()` 限制（发生在 `http.mjs`，agentd 源码未改动）。不经过 socket
-的套件单独跑通：
-
-```text
-$ node --experimental-strip-types tests/unit/input-boundary.mjs
-  ok   订阅 cognitive.request
-  ok   不订阅 speech.partial
-  ok   不订阅 audio.state
-  ok   订阅表没有 PCM/realtime/localAudio 流
-  ok   Codex 适配层没有麦克风/PCM/realtime/localAudio 参数
-  ok   Codex thread 参数只有基线字段
-  ok   Codex thread 参数没有音频通道/采样/麦克风句柄
-  ok   Codex 基线保持只读、无网络、关闭检索
-  ok   agentd 生产代码不打开浏览器/本地音频采集
-  ok   事件桥接收 cognitive.request
-  ok   真实桥 → 分发器只发生一次调用
-  ok   调用参数只有文本/标识字段
-  ok   调用记录中没有 PCM/实时音频/麦克风句柄
-  ok   复杂请求真的建了 run
-  ok   Harness 真的调用了一次模型
-  ok   模型输入是纯文本
-  ok   模型输入没有 PCM/实时音频/麦克风句柄
-  ok   Harness run 正常收尾
-
-全部通过
-
-$ node --experimental-strip-types tests/unit/event-templates.mjs        # 全部通过
-$ node --experimental-strip-types tests/contract/event-payloads.mjs    # 全部通过
-$ node --experimental-strip-types tests/contract/router.mjs            # 全部通过
-$ node --experimental-strip-types tests/contract/events.mjs            # listen EPERM（同环境限制）
-```
-
-「基线不出现麦克风 PCM」由后面这条真实调用记录证明：桥 → `RunService` →
-`HarnessExecutor` 确实调用了一次，而分发的参数与模型输入里没有任何 PCM/实时音频/麦克风句柄。
-
-### 静态门禁与文档
-
-```text
-$ bash scripts/ci/check-static.sh
-OK 文档检查通过（87 篇 Markdown，链接与索引登记一致）
-Baseline validation passed
-Source lint passed: 51 Node, 17 shell, 116 Python, 23 JSON, 3 YAML
-…  task/action contract checks passed
-
-$ npm run docs:check
-OK 文档检查通过（88 篇 Markdown，链接与索引登记一致）   # 加入 GH-90 设计页后
-
-$ git diff --check
-（无输出，退出码 0）
-```
-
-### 复核（第二轮容器，同一工作树内容）
-
-可执行项在新容器里复跑；机器人 lane（`uv run` / pytest）因环境缺少 CPython 3.11、
-pytest 与网络，且 `HOME` 下 uv 缓存只读而无法重跑，如实标注为未运行，而不是通过：
-
-```text
-$ python3 eval/m0-vertical-chain/run_m0_chain.py
-RESULT: PASS — 全部判据在 fake transport 上成立（L3）
-
-$ npm run contract:check
-OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
-
-$ python3 scripts/ci/check_imports.py --root .
-import contract ok
-
-$ bash scripts/ci/check-static.sh
-OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
-Baseline validation passed
-Source lint passed: 51 Node, 17 shell, 118 Python, 23 JSON, 3 YAML
-task/action contract checks passed
-
-$ npm --prefix agentd run typecheck
-> tsc --noEmit                      # 退出码 0
-
-$ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)
-全部通过
-$ (cd agentd && node --experimental-strip-types tests/unit/event-templates.mjs)
-全部通过
-$ (cd agentd && node --experimental-strip-types tests/contract/event-payloads.mjs)
-全部通过
-
-$ (cd robotd && uv run --locked python -m pytest -q)
-error: Could not acquire lock
-  Caused by: Could not create temporary file
-  Caused by: Read-only file system (os error 30) at path "/data/agent-dev/.cache/uv/.tmpEplNSP"
-
-$ bash scripts/ci/run-gates.sh
-[1/5] static checks
-… task/action contract checks passed
-[2/5] Python robot runtime checks and tests
-[robotd] import contracts
-error: Could not acquire lock
-  Caused by: Could not create temporary file
-  Caused by: Read-only file system (os error 30) at path "/data/agent-dev/.cache/uv/.tmpoHjKRc"
-
-$ (cd agentd && npm test)
-Error: listen EPERM: operation not permitted 127.0.0.1
-    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
-```
-
-环境失败与分支无关（不是把失败写成通过）：
-
-```text
-$ git diff --name-only origin/main...HEAD
-docs/design/GH-90.md
-docs/index.md
-eval/m0-vertical-chain-2026-12-01.md
-eval/m0-vertical-chain/run_m0_chain.py
-robotd/tests/helpers.py
-robotd/tests/integration/test_m0_vertical_chain.py
-robotd/tests/integration/test_serial_motion_vertical.py
-
-$ git diff --name-only origin/main...HEAD -- \
-    robotd/tests/contract/test_approval_gate.py robotd/tests/integration/test_api_http.py
-（无输出）
-```
-
-上一节 pytest 原文中报错的 `test_approval_gate.py` / `test_api_http.py` 本分支未改动，
-traceback 停在 `socket.listen → PermissionError`，是该沙箱缺少监听能力；`uv run` 在
-读取锁文件前就因只读缓存退出。两处都是环境级失败，最终仍以 CI 的机器人 lane 为准。
-
-取证脚本本身也做了变异检查：把 `motion.done` 的 `evidence` 期望从 `board_reported`
-改成 `unknown` 后，脚本以 `RESULT: FAIL (1 项)` 退出（退出码 1），说明上文的 PASS
-不是恒真打印，而是逐条判据真的在比对。
-
-### 复核（第三轮容器，2026-12-01）
-
-这一轮在另一个容器里复跑，机器人 lane 这次真的跑起来了（不再只有「环境失败」）：
-系统 `python3` 是 3.10.12，沙箱没有可执行的 CPython 3.11，于是复用主仓库
-`robotd/.venv` 的 3.11 `site-packages`（pytest 9 / ruff / PyYAML），并给 pytest 9 补了
-一个只在 Python 3.10 下才需要的 `exceptiongroup` 兼容 shim；CI 的 3.11 环境不使用该
-shim。`uv run` 仍因 `HOME` 下的 uv 缓存只读而无法启动，因此直接执行等价命令。
-
-```text
-$ python3 eval/m0-vertical-chain/run_m0_chain.py
-RESULT: PASS — 全部判据在 fake transport 上成立（L3）
-# 连续 3 次运行，退出码均为 0
-
-$ npm run contract:check
-OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
-
-$ python3 scripts/ci/check_imports.py --root .
-import contract ok
-
-$ (cd robotd && ruff format --check src tests)
-89 files already formatted
-$ (cd robotd && ruff check src tests)
-All checks passed!
-
-$ (cd robotd && python3 -m pytest tests/integration/test_m0_vertical_chain.py -q)
-..............                                                           [100%]
-# 14 条用例；连续 5 次全部通过
-
-$ (cd robotd && python3 -m pytest)
-10 failed, 674 passed, 34 errors in 32.85s
-```
-
-同一台机器、同一解释器，把 `origin/main`（`d6496dc`）解包到临时目录，只跑报错的两个文件：
-
-```text
-$ (cd <origin/main 解包目录>/robotd && python3 -m pytest \
-    tests/contract/test_approval_gate.py tests/integration/test_api_http.py)
-10 failed, 4 passed, 34 errors in 10.41s
-```
-
-与分支一致：失败集合是 `test_approval_gate.py` 9 条 + `test_api_http.py` 1 条，
-34 个 error 全部落在 `test_api_http.py` 的 `socket.listen → PermissionError`；
-这两个文件本分支都没有改动。
-
-```text
-$ npm --prefix agentd run typecheck
-> tsc --noEmit                                        # 退出码 0
+> tsc --noEmit                                                # 退出码 0
 
 $ npm --prefix agentd test
 …（单元套件 1024 条 ok 之后）
-Error: listen EPERM: operation not permitted 127.0.0.1
-    at Server.setupListenHandle [as _listen2] (node:net:2478:8)
+Error: listen EPERM: operation not permitted 127.0.0.1        # tests/unit/http.mjs
+```
 
+不经过 `listen()` 的套件单独跑通。其中 `input-boundary.mjs` 是「基线无麦克风 PCM」的
+真实调用记录：桥 → `RunService` → `HarnessExecutor` 真的被调用一次，发给模型的参数
+只有文本/标识字段：
+
+```text
 $ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)      # 全部通过
 $ (cd agentd && node --experimental-strip-types tests/unit/event-templates.mjs)     # 全部通过
-$ (cd agentd && node --experimental-strip-types tests/unit/announcer.mjs)           # 全部通过
 $ (cd agentd && node --experimental-strip-types tests/contract/event-payloads.mjs)  # 全部通过
 $ (cd agentd && node --experimental-strip-types tests/contract/router.mjs)          # 全部通过
+```
 
+### 静态门禁、文档与 diff
+
+```text
 $ bash scripts/ci/check-static.sh
 OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
 Baseline validation passed
@@ -499,13 +315,14 @@ $ git diff --check
 （无输出，退出码 0）
 ```
 
-`listen EPERM` 与 `uv` 只读缓存都是沙箱能力限制，不是本分支引入的失败；机器人 lane 的
-最终判定仍以 CI（CPython 3.11、允许回环监听）为准。
+### 沙箱限制
 
-另外把 `git archive HEAD`（`c14ae9a`）解包到空目录（没有 `.git`、`node_modules`、
-`work/` 或 `__pycache__`）后复跑：取证脚本 `RESULT: PASS`，14 条集成用例
-`[100%]` 通过——说明这套证据不依赖工作区的未跟踪文件，符合「可重跑脚本 +
-归档输出」的要求。
+- 没有可执行的 CPython 3.11：`uv run --locked` 在读取锁文件前就因只读 uv 缓存退出。
+  等价命令已逐条执行（上节），`robotd` lane 的最终判定以 CI 为准。
+- 回环监听被禁用：`socket.listen()` / `listen()` 返回 `EPERM`。受影响的是
+  `test_api_http.py`（34 error + 1 failure）、`test_approval_gate.py`（9 failure）
+  与 agentd 的 `tests/unit/http.mjs`；agentd 其余 1024 条断言通过。
+- 以上两项在 `origin/main` 上同样复现（同一失败集合），不是本分支引入。
 
 ### CI（PR #99 质量门禁，合并树 `cc7dee4`）
 
@@ -540,81 +357,27 @@ All checks passed!
 .....................................................................    [100%]
 ```
 
-即 `uv sync --locked --extra dev --python 3.11` 之后的完整 pytest 全绿（本地同树
-收集 718 条，含本次新增的 14 条 M0 纵向链用例），说明沙箱里的 `listen EPERM`
-确实是环境限制。
+即 `uv sync --locked --extra dev --python 3.11` 之后的完整 pytest 全绿（本地同树收集
+718 条，含本票新增的 14 条），说明沙箱里的 `listen EPERM` 确实是环境限制。
 
 `apple` 不是代码失败：job 在 15 分钟超时内没有被分配 macOS 宿主 runner
 （annotation：`The job was not acquired by Runner of type hosted even after multiple
 attempts`；GitHub 同时提示 `Due to capacity constraints, jobs targeting macOS arm64
 runners may experience longer queue times`）。本票不修改 Swift，也不修改质量门禁来
-绕过它；重跑该 lane（需要 `actions:write`，本轮 token 返回 403）即可让 `quality`
-变绿，下一次推送也会触发新的运行。
+绕过它；重跑该 lane 需要 `actions:write`（此前的 token 调用返回 403
+`Resource not accessible by personal access token`），下一次推送也会触发新的运行。
 
-### 复核（第四轮容器，2026-12-01）
+### 历史复核（第二至四轮容器）
 
-同一工作树内容在新容器复跑。环境与第三轮相同：`python3` 3.10.12 + 主仓库
-`robotd/.venv` 的 3.11 `site-packages` + 仅 3.10 需要的 `exceptiongroup` shim；
-`uv run` 仍因只读 uv 缓存和缺少可执行的 CPython 3.11 无法启动，故直接执行等价命令。
+这几次只是换了容器复跑同一工作树内容，用来确认证据可重跑；没有代码改动，结论与
+上节一致。逐字原文可用 `git show c14ae9a:eval/m0-vertical-chain-2026-12-01.md`、
+`git show 7e9e7f3:…`、`git show 0cf49d9:…` 取回。
 
-```text
-$ python3 eval/m0-vertical-chain/run_m0_chain.py
-RESULT: PASS — 全部判据在 fake transport 上成立（L3）        # 退出码 0
-
-$ (cd robotd && python3 -m pytest tests/integration/test_m0_vertical_chain.py -q)
-..............                                                [100%]
-# 连续 3 次，每次 14 条全部通过
-
-$ npm run contract:check
-OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
-
-$ python3 scripts/ci/check_imports.py --root .
-import contract ok
-
-$ (cd robotd && ruff format --check src tests)
-89 files already formatted
-$ (cd robotd && ruff check src tests)
-All checks passed!
-$ (cd robotd && ruff check --config pyproject.toml ../src ../eval ../firmware)
-All checks passed!
-
-$ (cd robotd && python3 -m pytest)
-# 收集 718 条；10 failed / 34 errors，其余 674 条通过（pytest 9 + 3.10 shim
-# 不打印末行统计，计数由收集数与 short summary 的 44 条反推）
-
-$ (cd <origin/main d6496dc 解包目录>/robotd && python3 -m pytest \
-    tests/contract/test_approval_gate.py tests/integration/test_api_http.py -q)
-10 failed / 34 errors
-# 与本分支同一集合：9 × test_approval_gate.py + 1 × test_api_http.py；
-# 34 个 error 全是 socket.listen → PermissionError
-
-$ npm --prefix agentd run typecheck
-> tsc --noEmit                                                # 退出码 0
-
-$ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)
-全部通过
-
-$ npm --prefix agentd test
-Error: listen EPERM: operation not permitted 127.0.0.1        # tests/unit/http.mjs
-
-$ bash scripts/ci/check-static.sh
-… task/action contract checks passed
-
-$ npm run docs:check
-OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
-
-$ git diff --check
-（无输出，退出码 0）
-```
-
-另用 Actions API 直接复核运行 `46615175852`：`static` / `robotd` / `agentd` /
-`integration` 四个 job 的 `conclusion` 均为 `success`；`apple` 的 `conclusion` 为
-`cancelled` 且 `steps` 为空（15 分钟内未分配到 macOS runner），`quality` 仅因该
-lane 失败——与上节引用的 gate 输出（`apple: abandoned`）指同一件事。
-
-结论与第三轮一致：沙箱只缺回环监听与可执行的 CPython 3.11；这两项由 CI 的
-`robotd` / `agentd` lane 覆盖（PR #99 合并树 `cc7dee4` 上均为 success）。
-证据仍是 L3 fake transport：不产生 L4，不关闭 #80/#51。
+| 轮次 | 环境 | 复跑项 | 结果 |
+| --- | --- | --- | --- |
+| 第二轮 | 无 3.11 / 无 pytest | 链脚本、contract、import、static、agentd typecheck | 全通过；robotd/agentd lane 因只读 uv 缓存与 `listen EPERM` 未运行 |
+| 第三轮 | 3.10 + 3.11 site-packages + shim | 全部门禁 | 链脚本 PASS；14 条 ×5 通过；全量 pytest 10F/674P/34E 与基线一致；CI 四 lane success |
+| 第四轮 | 同第三轮 | 链脚本、14 条 ×3、contract/import/ruff/pytest/agentd/static/docs | 同上，无变化 |
 
 ## 已知缺口（不在本票修）
 
