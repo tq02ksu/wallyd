@@ -85,12 +85,16 @@ audio bridge exit, `engine_error`, `audio_unavailable`) are mapped by
 `TaskResult.reason` and `ActionEpisode.reason`.
 `contracts/events.json.stop_confirmation` defines stop confirmation: serial write
 success is at most `requested`, and a stop without a request id can never become
-`confirmed`. Since #86, `task_submit` is implemented for an offline vertical
-slice: it creates the `RobotTask` and `ActionEpisode`, hands the action to a
-fake Motion (only under `--sim`), and consumes `motion.done` / `motion.aborted`
-in the Task Executive. Real serial motion remains unimplemented; without a fake
-Motion the route returns `503/E_UNAVAILABLE`. The route stays excluded from the
-curated Codex tool surface with `x-mcp-exclude`.
+`confirmed`. Since #86, `task_submit` creates the `RobotTask` and `ActionEpisode`
+and consumes `motion.done` / `motion.aborted` in the Task Executive. Since #89,
+the non-sim path uses a serial Device Adapter: it owns the port, reads
+`hello.steps_per_m`, converts `distance_m` to board steps, sends `velocity`
+heartbeats while motion is intended, and routes board facts back through the
+Task Executive. Serial open failure is visible in `health.device_error` and
+`device.changed` and returns `503/E_UNAVAILABLE`; without a Motion port the route
+returns `503/E_UNAVAILABLE`. Real-hardware timing and calibration evidence remain
+in #80/#51. The route stays excluded from the curated Codex tool surface with
+`x-mcp-exclude`.
 
 No new API is considered available until the owning machine-readable contract,
 the curated agent tool schema (when exposed to Codex), implementation behavior,

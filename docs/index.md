@@ -117,6 +117,7 @@
 - [GH-86 Task Executive 与 ActionEpisode 纵向链](design/GH-86.md) - fake Motion 产生并消费 `motion.done`/`motion.aborted`、单次提交收尾回合与任务、`first_terminal_wins`、开环 `goal_achieved=null`、task.* 事件反馈投影
 - [GH-87 Runtime Guard 与 base_motion 仲裁](design/GH-87.md) - 执行边界的参数/单位/链路/设备检查、`base_motion` 归属与终态释放、lock-scoped `start_if_running` gate、stop 后零新帧、写成功/板侧应答/物理停止分账
 - [GH-88 robotd Safety Word 与本地输入路由](design/GH-88.md) - 同一 post-AEC 音频上的独立 Safety Word 旁路、复用 `SafetyStop.request_stop()` 的零帧证据、窄词表移动指令与 `cognitive.request` 交接
+- [GH-89 串口、心跳与运动事实](design/GH-89.md) - Device Adapter 独占串口、`hello.steps_per_m` 步数换算、gate 内的有界写与 gate 外应答、`velocity` 心跳、板侧事实经 Task Executive 收尾、打开失败 health/事件可见
 - [GH-36 macOS CI 门禁分档](design/macos-ci.md) - `apple` lane 的编译/纯逻辑测试/AEC3 fail-closed 口径，以及哪些真机判据永远留给人
 - [GH-14 语音回归基线](design/GH-14.md) - 夹具 + 一条命令量出 §11 的 6 项门槛；离线/真机两档、逐项 measured/SKIP、绝对值与 20% 相对退步取严
 

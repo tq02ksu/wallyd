@@ -201,17 +201,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         config.bind,
         config.http_port,
     )
-    if not config.sim:
-        log.warning(
-            "真机模式：串口适配（R11）尚未实现。本进程不会打开 %s，"
-            "也不会驱动电机；旧 TS robotd 若在运行请勿同时占用该串口。",
-            config.serial_port,
-        )
-
     app = App(config)
     if config.sim:
         # 设备对象由 Composition Root 构造；入口只触发装配（GH-84）。
         app.attach_sim_board()
+    else:
+        # GH-89：Device Adapter 独占串口。打开失败会进入可观测 error，而不是静默
+        # 保持 starting；health/device.changed 带原因，运动能力明确拒绝。
+        app.attach_serial_board()
     try:
         app.start()
     except RobotdError as exc:

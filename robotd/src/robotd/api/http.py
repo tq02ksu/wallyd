@@ -315,7 +315,7 @@ def _h_task_submit(ctx: RouteContext) -> dict[str, Any]:
     """``task_submit``：受理 ``move_distance`` 并返回只含 ``task_id`` 的 TaskHandle。
 
     参数错误（缺单位、零位移、显式 null、未知 action/字段）先于「Motion 是否
-    可用」返回 400；只有 fake Motion 已装配时才创建 RobotTask/ActionEpisode，
+    可用」返回 400；只有 fake/串口 Motion 已装配时才创建 RobotTask/ActionEpisode，
     否则明确 503/E_UNAVAILABLE，**不伪造 task_id**。
     """
     body = ctx.body

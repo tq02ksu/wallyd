@@ -69,14 +69,19 @@ class SpeechInputPort(Protocol):
 
 @runtime_checkable
 class MotionEpisodePort(Protocol):
-    """动作回合端口（GH-86：fake/sim；真机运动适配属于 #89）。
+    """动作回合端口（GH-86 fake；GH-89 串口 Device Adapter）。
 
     ``start`` 登记一个动作回合并通过 ``start_gate`` 检查后才写首帧；``cancel``
     丢弃该回合的本地记录。两者都**不是**物理停止或到位证据；终态结论仍由 Task
     Executive 在契约里给出。
+
+    ``validate_move`` 在受理前做设备侧换算校验（例如 ``steps_per_m`` 缺失或
+    ``distance_m`` 小于一步），因此非法意图不会创建任务、也不会写帧。
     """
 
     kind: str
+
+    def validate_move(self, *, distance_m: float, speed_mps: float | None = None) -> None: ...
 
     def start(
         self,
@@ -101,6 +106,9 @@ class MotionStartGatePort(Protocol):
     """
 
     task_id: str
+
+    @property
+    def revoked(self) -> bool: ...
 
     def emit_frame(self, write: Callable[[], None]) -> bool: ...
 

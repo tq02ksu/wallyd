@@ -19,6 +19,7 @@ App 只做三件事：
 from __future__ import annotations
 
 import logging
+import math
 import os
 import signal
 import socket
@@ -45,8 +46,9 @@ from .core.kernel import EventKernel
 from .core.state import RobotStateStore
 from .core.types import DeviceStatus, now_ms
 from .device.calibration import CalibrationService
+from .device.motion import SerialMotion
 from .input.router import VoiceInputRouter
-from .interfaces.ports import BoardPort, Clock
+from .interfaces.ports import BoardPort, Clock, MotionEpisodePort
 from .motion.arbiter import ResourceArbiter
 from .motion.fake import FakeMotion
 from .motion.guard import MotionEnvelope, RuntimeGuard
@@ -89,6 +91,13 @@ class App:
         self.config = config.validate()
         self.clock: Clock = clock or SystemClock()
         self.board = board
+        #: 最近一次设备级失败（串口打开/hello）。进 health，也解释能力为何被拒。
+        self.board_error: str | None = None
+        #: 最近一次 hello 回读的 steps_per_m；串口 Motion 用它把米换成板侧步数。
+        self._steps_per_m: float | None = None
+        #: 当前 Motion 端口：--sim 用 FakeMotion，真机用 SerialMotion；都没有则为 None。
+        self._motion_port: MotionEpisodePort | None = None
+        self.serial_motion: SerialMotion | None = None
         self.instance_id = instance_id or f"robotd-{uuid.uuid4().hex[:8]}"
         self.info = AppInfo()
 
@@ -121,20 +130,21 @@ class App:
             clock=self.clock,
             board=lambda: self.board,
             # GH-87：受理 + 首次 start 的原子性由 Task Executive 内的 gate 保证；
-            # 实际 start 在任务锁外执行。这里只提供端口，fake Motion 在下方装配，
-            # 真机适配属于 #89。
-            motion=lambda: self.fake_motion,
+            # 实际 start 在任务锁外执行。这里只提供端口；fake/serial 在装配阶段设置。
+            motion=lambda: self._motion_port,
             pause_max_seconds=config.pause_max_seconds,
             schedule=schedule,
             announcer=self,
+            device_error=lambda: self.board_error,
         )
-        #: 离线纵向链的 fake Motion（仅 --sim）。真机运动适配（#89）另接；
-        #: 没有它时 task_submit 明确 503/E_UNAVAILABLE，不伪造动作。
+        #: 离线纵向链的 fake Motion（仅 --sim）。真机运动适配由
+        #: ``attach_serial_board()`` 装配；没有端口时 task_submit 明确 503/E_UNAVAILABLE。
         self.fake_motion: FakeMotion | None = (
             FakeMotion(emit=self.kernel.emit, on_motion_event=self.tasks.handle_motion_event)
             if self.config.sim
             else None
         )
+        self._motion_port = self.fake_motion
 
         # ------------------------------------------------ 音频
         # 门限的生效值与「是否被显式覆盖」一起交给运行时：真机上直接看
@@ -182,6 +192,10 @@ class App:
         self._lock = threading.Lock()
         #: HTTP 传输层（R09）由调用方装配后挂上，便于健康/诊断读取连接数
         self.transport: Any | None = None
+        # 注入板（测试或旧装配）在非 --sim 下也自动接上串口 Motion；生产入口仍走
+        # attach_serial_board() 构造并打开串口。
+        if self.board is not None and not self.config.sim:
+            self._install_serial_motion(self.board)
 
     # ------------------------------------------------------------ 音频端口
     def _audio_emit(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -234,12 +248,18 @@ class App:
             "transport": self.config.transport_kind,
             "esp32": self.state.esp32.value,
             "mode": self.state.mode.value,
+            "device_error": self.board_error,
             "pid": os.getpid(),
             "implementation_version": self.info.version,
         }
 
     def snapshot(self) -> dict[str, Any]:
         return self.kernel.snapshot()
+
+    @property
+    def steps_per_m(self) -> float | None:
+        """最近一次 ``hello`` 回读的每米步数；未握手或失败时为 None。"""
+        return self._steps_per_m
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -284,18 +304,103 @@ class App:
         self.board = board
         if hasattr(board, "_on_event"):
             board._on_event = self.safety.handle_board_event
+        self._motion_port = self.fake_motion
         log.info("已装配仿真板（--sim）：无硬件，不驱动电机")
+
+    def attach_serial_board(
+        self,
+        board: BoardPort | None = None,
+        *,
+        open_fn: Callable[[str, int, float], Any] | None = None,
+    ) -> None:
+        """装配真机串口板与 Serial Motion（非 ``--sim``）。
+
+        设备对象只在这里构造；打开失败不抛出到进程入口，而是进入可观测的
+        ``error`` 状态并记录 ``board_error``，让 health 与本地 stop 仍可用。
+        运动能力会因没有 Motion 端口明确返回 ``E_UNAVAILABLE``。
+        """
+        if board is None:
+            from .device.serial import SerialBoard
+
+            try:
+                board = SerialBoard(
+                    self.config.serial_port,
+                    self.config.serial_baud,
+                    open_fn=open_fn,
+                )
+            except RobotdError as exc:
+                self._record_device_error(str(exc))
+                return
+        self._install_serial_motion(board)
+        log.info("已装配串口板与 Serial Motion：%s", self.config.serial_port)
+
+    def _install_serial_motion(self, board: BoardPort) -> None:
+        """把板侧对象接到 Serial Motion；同一板重复调用是幂等的。"""
+        if self.serial_motion is not None and self.board is board:
+            return
+        self.board = board
+        if hasattr(board, "set_event_handler"):
+            board.set_event_handler(self._board_event)  # type: ignore[attr-defined]
+        elif hasattr(board, "_on_event"):
+            board._on_event = self._board_event  # type: ignore[attr-defined]
+        self.serial_motion = SerialMotion(
+            board,
+            steps_per_m=lambda: self._steps_per_m,
+            heartbeat_hz=self.config.heartbeat_hz,
+            board_reply_timeout_ms=self.config.board_reply_timeout_ms,
+            emit=self.kernel.emit,
+            on_motion_event=self.tasks.handle_motion_event,
+        )
+        self._motion_port = self.serial_motion
+        self._register_component("motion", self.serial_motion)
+
+    def _record_device_error(self, reason: str) -> None:
+        """记录设备级失败：health 可见 + ``device.changed`` 事件，但不假装 ready。"""
+        self.board = None
+        self.serial_motion = None
+        self._motion_port = None
+        self.board_error = reason
+        self.state._apply_link(DeviceStatus.ERROR)
+        self.state.recompute_mode()
+        try:
+            self.kernel.emit(
+                "device.changed",
+                device="esp32",
+                state=DeviceStatus.ERROR.value,
+                reason=reason,
+            )
+        except Exception:  # noqa: BLE001 - 事件失败不能让进程起不来
+            log.warning("记录 device.changed 失败", exc_info=True)
+        log.error("板侧不可用：%s", reason)
+
+    def _board_event(self, event_type: str, payload: dict[str, Any] | None) -> None:
+        """板侧上报统一入口：运动事实进 Serial Motion，其余进 Safety 编排。"""
+        body = dict(payload or {})
+        if event_type in {"motion.done", "motion.aborted"}:
+            motion = self.serial_motion
+            if motion is not None and motion.handle_board_event(event_type, body):
+                return
+            log.warning("板侧 %s 没有匹配的 Serial Motion 动作，已忽略", event_type)
+            return
+        if event_type.startswith("motion."):
+            # 板侧还有 motion.progress 等未进入公开事件登记表的推送：不把未登记事件
+            # 塞进内核，也不用它升级任务终态/物理达成。
+            log.debug("板侧 %s 未映射到公开契约，已忽略", event_type)
+            return
+        self.safety.handle_board_event(event_type, body)
 
     def _start_board_link(self) -> None:
         """建立板侧链路。
 
-        现状：只有仿真板可直接用；真机串口适配在 R11。这里**不做假握手**——
-        没有板侧就保持 ``starting``，能力表里相应项报 UNAVAILABLE。
+        串口打开失败已在装配阶段进入可观测 ``error``；这里只对已打开的板执行
+        ``hello``，并回读 ``steps_per_m`` 作为单位换算事实。**不做假握手**。
         """
         if self.board is None:
             if not self.config.sim:
-                log.warning("未提供板侧适配（R11 未完成）：状态保持 %s", self.state.esp32.value)
+                log.warning("板侧未就绪：状态保持 %s（%s）", self.state.esp32.value, self.board_error)
             return
+        # 先登记再握手：hello 失败时启动清理也必须关掉已打开的串口。
+        self._register_component("board", self.board)
         try:
             info = self.board.request("hello", {"proto": 2}, timeout_ms=1500)
         except Exception as exc:  # noqa: BLE001
@@ -308,8 +413,24 @@ class App:
         firmware = None
         if isinstance(info, dict):
             firmware = info.get("fw")
+        raw_steps = info.get("steps_per_m") if isinstance(info, dict) else None
+        if raw_steps is not None or not self.config.sim:
+            try:
+                steps_per_m = float(raw_steps)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "板侧 hello 未提供有效的 steps_per_m，无法把米换算成板侧步数",
+                    {"transport": self.config.transport_kind, "field": "steps_per_m"},
+                ) from None
+            if not math.isfinite(steps_per_m) or steps_per_m <= 0:
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "板侧 hello 的 steps_per_m 必须是有限正数",
+                    {"transport": self.config.transport_kind, "steps_per_m": raw_steps},
+                )
+            self._steps_per_m = steps_per_m
         self.state._apply_link(DeviceStatus.READY, firmware)
-        self._register_component("board", self.board)
 
     def attach_audio_bridge(self, app_path: Path, *, locale: str = "zh_CN", aec: bool = False) -> None:
         """装配常驻语音桥（R14 / ADR-0011）。

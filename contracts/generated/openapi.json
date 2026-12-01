@@ -705,7 +705,7 @@
           "tasks"
         ],
         "summary": "提交任务（M0 仅 move_distance）并返回 TaskHandle",
-        "description": "语义化任务入口，对应 canonical `submitTask(goal) -> TaskHandle`；**不是**\n`robot_move` 设备原语。只接受显式 SI 参数：`distance_m`（米）与可选\n`speed_mps`（米/秒）。**没有无单位的 `distance`**：写了会被\n`additionalProperties: false` 拒绝（400/E_VALIDATION）。\n\n分账规则（ADR-0014）：\n\n- `200` 只表示任务已受理并返回 `task_id`（`TaskHandle` 只是引用）；\n  不代表已开始运动，更不代表到位。\n- 进度/状态读 `GET /v1/tasks/{task_id}` 与 `task.*` 事件；终态的目标达成看\n  `Task.result`（`TaskResult`）。`lifecycle`、`goal_achieved`、`evidence`\n  三者分开：开环移动即使收到 `motion.done` 也只能得到\n  `evidence: board_reported`，`goal_achieved` 必须为 null；只有可观测传感器\n  证据才能给出 true（见 `TaskResult.x-task-result-policy`）。\n- 幂等：同一 `Idempotency-Key` 在进程内重复提交且参数一致时返回同一个\n  `task_id`，不新建任务、不发第二个 `task.started`；同 key 不同参数\n  → `409/E_STATE`。省略该头则不承诺去重。\n- 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；\n  板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。\n\n**当前状态（GH-86）**：`--sim` 下已实现离线纵向链——受理后创建\n`RobotTask` + `ActionEpisode`，由 fake Motion 产生 `motion.done` /\n`motion.aborted`，Task Executive 消费事实并提交终态。真实串口运动适配\n尚未实现：没有 fake Motion（非 `--sim`）时仍返回 `503/E_UNAVAILABLE`，\n不创建任务、不伪造 `task_id`。\n",
+        "description": "语义化任务入口，对应 canonical `submitTask(goal) -> TaskHandle`；**不是**\n`robot_move` 设备原语。只接受显式 SI 参数：`distance_m`（米）与可选\n`speed_mps`（米/秒）。**没有无单位的 `distance`**：写了会被\n`additionalProperties: false` 拒绝（400/E_VALIDATION）。\n\n分账规则（ADR-0014）：\n\n- `200` 只表示任务已受理并返回 `task_id`（`TaskHandle` 只是引用）；\n  不代表已开始运动，更不代表到位。\n- 进度/状态读 `GET /v1/tasks/{task_id}` 与 `task.*` 事件；终态的目标达成看\n  `Task.result`（`TaskResult`）。`lifecycle`、`goal_achieved`、`evidence`\n  三者分开：开环移动即使收到 `motion.done` 也只能得到\n  `evidence: board_reported`，`goal_achieved` 必须为 null；只有可观测传感器\n  证据才能给出 true（见 `TaskResult.x-task-result-policy`）。\n- 幂等：同一 `Idempotency-Key` 在进程内重复提交且参数一致时返回同一个\n  `task_id`，不新建任务、不发第二个 `task.started`；同 key 不同参数\n  → `409/E_STATE`。省略该头则不承诺去重。\n- 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；\n  板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。\n\n**当前状态（GH-89）**：受理后创建 `RobotTask` + `ActionEpisode`，串口运动\n路径已实现。`--sim` 用 fake Motion；非 `--sim` 由串口 Device Adapter 打开端口、回读\n`hello.steps_per_m`、把 `distance_m` 换算成板侧步数并发送 `velocity` 心跳，\n再把 `motion.done` / `motion.aborted` 交给 Task Executive 收尾。串口打开\n失败、没有可用 Motion 端口或板侧链路未就绪时返回明确\n`503/E_UNAVAILABLE`/`503/E_LINK`，不创建任务、不伪造 `task_id`。\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -1162,6 +1162,11 @@
           },
           "pid": {
             "type": "integer"
+          },
+          "device_error": {
+            "type": "string",
+            "nullable": true,
+            "description": "设备级失败原因（当前为串口打开/握手失败）。`null` 表示没有记录到设备级失败；\n非 null 时 `esp32` 不会是 `ready`，运动能力应显式返回 `E_UNAVAILABLE`/`E_LINK`。\n这是给现场排障的可读原因，不是物理状态证明。\n"
           }
         }
       },

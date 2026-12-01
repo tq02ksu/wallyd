@@ -137,9 +137,13 @@ Implemented today:
   unit/link/device checks, lock-scoped start gate, stop-state separation),
   robotd-local Safety Word on the audio boundary (an independent bridge-side
   consumer of the same post-AEC frames, plus partial facts, all sharing the one
-  `SafetyStop.request_stop()` path), deterministic local routing for narrow
-  movement commands, and a static module import gate with a shrink-only legacy
-  allowlist.
+  `SafetyStop.request_stop()` path), a serial Device Adapter that owns the port,
+  converts `distance_m` to board-facing steps using the `hello.steps_per_m`
+  readback (the v2 `speed` field stays m/s and the firmware derives step rate),
+  feeds `velocity` heartbeats under the start gate, and routes
+  `motion.done`/`motion.aborted` through the Task Executive,
+  deterministic local routing for narrow movement commands, and a static module
+  import gate with a shrink-only legacy allowlist.
 - `agentd`: contract/event allow-list, SQLite persistence, task lifecycle and
   idempotency, event cursors plus WS push, model configuration, body observation,
   complex `cognitive.request` handoff, and the daily UI. Voice safety stop is
@@ -147,11 +151,12 @@ Implemented today:
 
 Not yet implemented or not validated:
 
-- real-hardware action execution for `submitTask(goal)`: #86 implements the
-  offline `move_distance` vertical slice with a fake Motion, ActionEpisode
-  projection, and `TaskResult`, but serial motion, planning, sensing, and
-  sensor-verified goal completion are not implemented;
-- serial/calibration/real-hardware validation in `main`;
+- real-hardware action execution for `submitTask(goal)`: #89 implements the
+  serial Device Adapter and offline fake/PTY vertical chain, but planning,
+  sensing, sensor-verified goal completion, and real-hardware validation remain
+  unimplemented;
+- real-hardware motion/stop timing, calibration, and board-watchdog evidence in
+  `main` (#80/#51);
 - curated `robot-mcp` tool surface and removal of legacy broad HTTP projections;
 - recovery/perception/localization/world model beyond existing experiments.
 
