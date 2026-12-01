@@ -367,8 +367,11 @@ func splitSentences(_ text: String, maxLen: Int = 60) -> [String] {
 struct SafetyWordGate {
     static let lexicon: [String] = ["停", "停下来", "停一下", "停止", "快停", "立即停止", "紧急停止"]
 
-    /// 设计只授权 `吧/啊/呀` 三个句末语气词。
-    private static let trailing: Set<Character> = Set(" \t\r\n。．.！!？?，,、吧啊呀")
+    /// 设计只授权 `吧/啊/呀` 三个句末语气词。这里与 robotd 的
+    /// `normalize_safety_text` 保持同一顺序：先去句末标点/空白，再去**一个**语气词，
+    /// 不能把 `停吧吧` 这类多语气词表达也归一到词表项。
+    private static let trailingPunct: Set<Character> = Set(" \t\r\n。．.！!？?，,、")
+    private static let trailingParticle: Set<Character> = Set("吧啊呀")
     private static let negation: [String] = ["不要", "不用", "别", "甭", "无需", "不必", "勿"]
     private static let question: [String] = ["能不能", "可不可以", "可以吗", "是不是", "要不要", "能否", "吗", "嘛"]
 
@@ -384,9 +387,8 @@ struct SafetyWordGate {
     static func normalize(_ text: String) -> String {
         var value = text.precomposedStringWithCompatibilityMapping
         value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        while let last = value.last, trailing.contains(last) {
-            value.removeLast()
-        }
+        while let last = value.last, trailingPunct.contains(last) { value.removeLast() }
+        if let last = value.last, trailingParticle.contains(last) { value.removeLast() }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

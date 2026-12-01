@@ -623,7 +623,8 @@ class AudioRuntime:
             self.emit_state()
             return
         if name == "safety_word":
-            # 可选的桥内本地词命中事实。它和 ASR 共用同一条处理后音频，不是第二支麦克风。
+            # 桥内并行 SafetyWordEar 的命中事实。它和 ASR 共用同一条 post-AEC 音频，
+            # 不是第二支麦克风，也不是 ASR partial 的前置条件。
             input_port = self.input
             if input_port is not None:
                 utterance_id = str(ev.get("utterance_id") or "")

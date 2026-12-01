@@ -28,7 +28,10 @@ final class SafetyWordGateTests: XCTestCase {
     }
 
     func testPrefixPollutionAndUnknownTailsNeverMatch() {
-        for text in ["继续停止", "停止跟随", "停车", "阻止", "待会儿再停吧", "停哦", "停哈"] {
+        // 末尾只放宽一个语气词，且先剥标点再剥语气词——与 robotd 的归一口径一致。
+        // 多语气词或「标点后还有语气词」都不能被归一到词表项。
+        for text in ["继续停止", "停止跟随", "停车", "阻止", "待会儿再停吧", "停哦", "停哈",
+                     "停吧吧", "停啊吧", "停。吧"] {
             XCTAssertNil(SafetyWordGate.classify(text), "must not match: \(text)")
         }
     }

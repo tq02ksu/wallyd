@@ -77,6 +77,10 @@ def test_safety_word_lexicon_is_fixed_and_narrow(text):
         # 设计只授权 吧/啊/呀；哦/哈 不在词表内，不能因为尾巴被剥掉就命中。
         "停哦",
         "停哈",
+        # 只放宽**一个**句末语气词，且先剥标点：多语气词/标点后再带语气词不命中。
+        "停吧吧",
+        "停啊吧",
+        "停。吧",
     ],
 )
 def test_safety_word_rejects_negation_questions_and_prefix_pollution(text):

@@ -2,7 +2,8 @@
 
 只有两类最终文本留在本地：
 
-1. Safety Word（由 :mod:`robotd.input.safety_word` 在 partial/final 上判定）；
+1. Safety Word（由 :mod:`robotd.input.safety_word` 在 ASR partial 与桥内并行
+   ``safety_word`` 事实上判定，不以 ``speech.final`` 为前置）；
 2. ``方向词 + 数字 + 单位`` 的简单移动指令。
 
 其余文本才形成 :class:`CognitiveRequest`，交给 agentd。本模块不读模型、不读网络、

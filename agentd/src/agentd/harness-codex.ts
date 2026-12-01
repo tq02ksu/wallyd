@@ -11,6 +11,7 @@
  * - 模型看不到 robotd 的 HTTP 直连：不开网络、不注册任何 MCP server。
  */
 import type {
+  HarnessClientOptions,
   HarnessClientFactory,
   HarnessClientLike,
   HarnessEvent,
@@ -18,6 +19,36 @@ import type {
   HarnessThreadLike,
 } from './harness.ts';
 import { buildCodexEnv } from './harness.ts';
+
+/** Codex thread 的基线参数。没有任何音频/采样/实时通道字段（GH-88 判据）。 */
+export interface CodexThreadOptions {
+  sandboxMode: 'read-only';
+  approvalPolicy: 'never';
+  workingDirectory: string;
+  skipGitRepoCheck: true;
+  networkAccessEnabled: false;
+  webSearchMode: 'disabled';
+  model?: string;
+}
+
+/**
+ * 唯一的 thread 参数构造点，导出以便测试直接断言基线参数（不 spawn 模型进程）。
+ * 机器人任务只给结构化文本：这里不接收也不传递任何音频通道、采样数据或麦克风句柄。
+ */
+export function buildCodexThreadOptions(
+  opts: Pick<HarnessClientOptions, 'workingDirectory' | 'model'>,
+): CodexThreadOptions {
+  return {
+    // 读只读、无网络：模型只能做理解与规划，副作用必须走受管工具面。
+    sandboxMode: 'read-only',
+    approvalPolicy: 'never',
+    workingDirectory: opts.workingDirectory,
+    skipGitRepoCheck: true,
+    networkAccessEnabled: false,
+    webSearchMode: 'disabled',
+    ...(opts.model ? { model: opts.model } : {}),
+  };
+}
 
 export const createCodexHarnessClient: HarnessClientFactory = async (opts) => {
   const { Codex } = await import('@openai/codex-sdk');
@@ -33,16 +64,7 @@ export const createCodexHarnessClient: HarnessClientFactory = async (opts) => {
     },
   });
 
-  const threadOptions = {
-    // 读只读、无网络：模型只能做理解与规划，副作用必须走受管工具面。
-    sandboxMode: 'read-only' as const,
-    approvalPolicy: 'never' as const,
-    workingDirectory: opts.workingDirectory,
-    skipGitRepoCheck: true,
-    networkAccessEnabled: false,
-    webSearchMode: 'disabled' as const,
-    ...(opts.model ? { model: opts.model } : {}),
-  };
+  const threadOptions = buildCodexThreadOptions(opts);
 
   return {
     startThread: () => adaptThread(codex.startThread(threadOptions)),

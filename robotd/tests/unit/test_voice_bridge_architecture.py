@@ -81,6 +81,11 @@ def test_safety_word_ear_is_an_independent_sibling_frame_subscriber():
     # 与普通 ASR 同一份处理音频：订阅的是 FrameBus，不是第二支麦克风或 agentd 通道。
     assert "AudioFrame" in ear
     assert '== "final"' not in ear  # 不把 speech.final 当前置条件
+    # 旁路不被主 ASR 的会话状态短路：不读 muted / response / engineFailed。
+    for asr_state in ("muted", "response", "engineFailed", "autoStarting"):
+        assert asr_state not in ear, f"Safety Word ear must not depend on ASR state: {asr_state}"
+    # 只有一条发布点：VAD、ASR、Safety Word 三个消费者共享同一批 post-AEC 帧。
+    assert text.count("frameBus.publish(") == 1
 
 
 def test_tts_pipeline_has_bounded_queue_and_explicit_drop_event():

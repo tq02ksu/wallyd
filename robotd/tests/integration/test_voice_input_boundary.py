@@ -133,6 +133,29 @@ def test_safety_word_stops_when_normal_asr_partial_and_final_are_both_blocked():
         stop = events(app, "safety.stop_requested")[-1]
         assert stop.payload["cause"] == StopCause.USER_VOICE.value
         assert events(app, "safety.stopped")
+        assert app.tasks.list() == []
+        assert events(app, "cognitive.request") == []
+    finally:
+        app.shutdown()
+
+
+@pytest.mark.parametrize("text", ["停哦", "停哈", "不要停", "停止吗", "继续停止", "停吧吧"])
+def test_bridge_safety_word_fact_is_revalidated_against_the_robotd_lexicon(text):
+    """桥只报事实；robotd 用同一份窄词表复核，桥侧误报不能制造停止。
+
+    旁路有自己的识别器与词表副本，所以这里是最后一道防线：词表漂移或误报到达
+    robotd 时，既不停止，也不产生任务、认知请求或新的确认定时器。
+    """
+    schedule = ManualScheduler()
+    app, _bridge = make_app(schedule)
+    try:
+        feed(app, ev="safety_word", utterance_id="utt-ear-miss", text=text)
+
+        assert events(app, "safety.stop_requested") == []
+        assert events(app, "cognitive.request") == []
+        assert app.tasks.list() == []
+        assert schedule.pending == []
+        assert app.fake_motion.frame_count() == 0
     finally:
         app.shutdown()
 
@@ -177,6 +200,30 @@ def test_empty_final_cancels_a_pending_partial_safety_word():
         assert events(app, "safety.stop_requested") == []
         assert events(app, "cognitive.request") == []
         assert app.tasks.list() == []
+    finally:
+        app.shutdown()
+
+
+def test_empty_final_without_a_pending_hit_is_inert():
+    """空 final 本身既不产生动作，也不制造停止；只有撤销 pending 命中这一作用。"""
+    schedule = ManualScheduler()
+    app, _bridge = make_app(schedule)
+    try:
+        open_utterance(app, "utt-empty-alone")
+        feed(
+            app,
+            ev="final",
+            utterance_id="utt-empty-alone",
+            text="",
+            stop_reason="silence",
+            no_speech=True,
+        )
+
+        assert schedule.pending == []
+        assert events(app, "safety.stop_requested") == []
+        assert events(app, "cognitive.request") == []
+        assert app.tasks.list() == []
+        assert app.fake_motion.frame_count() == 0
     finally:
         app.shutdown()
 

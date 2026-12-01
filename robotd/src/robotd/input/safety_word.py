@@ -1,8 +1,8 @@
 """Safety Word 的 robotd 本地判定（GH-88）。
 
-判定只依赖桥在**同一条处理后音频链**上产生的 ASR partial 或可选的
-``safety_word`` 事件。它不等待 ``speech.final``，也不经过 agentd、Codex、
-普通任务队列或审批。
+判定只依赖桥在**同一条处理后音频链**上产生的 ASR partial，或桥内独立
+``SafetyWordEar`` 旁路上报的 ``safety_word`` 事实。它不等待 ``speech.final``，
+也不经过 agentd、Codex、普通任务队列或审批。
 
 partial 可能被 ASR 的后续 revision 修正（例如先出「停」再修正为「不要停」）。
 因此 partial 命中先进入一个短确认窗口；final 或桥内 word 事件命中则立即停止。

@@ -19,6 +19,8 @@ from robotd.input.router import MoveCommand, parse_move_command
         ("往后退0.2m", -0.2),
         ("退后30cm", -0.3),
         ("请前进30厘米", 0.3),
+        ("帮我前进30厘米", 0.3),
+        ("请帮我前进30厘米", 0.3),
     ],
 )
 def test_move_command_parses_only_direction_number_unit(text, distance_m):

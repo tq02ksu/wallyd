@@ -13,6 +13,7 @@ import { EventLog, loadRegistry } from '../../src/agentd/events.ts';
 import { RunService } from '../../src/agentd/runs.ts';
 import { RobotdEventBridge } from '../../src/agentd/robotd-event-bridge.ts';
 import { HarnessExecutor } from '../../src/agentd/harness.ts';
+import { buildCodexThreadOptions } from '../../src/agentd/harness-codex.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '..', '..', 'src', 'agentd');
@@ -40,6 +41,40 @@ check(
   'Codex 适配层没有麦克风/PCM/realtime/localAudio 参数',
   !/microphone|pcm|realtime|localAudio/i.test(codexHarness),
 );
+
+// 扫描源码只能证明没有字面字段名；这里直接调用生产用的参数构造函数，把真实要交给
+// Codex SDK 的 thread 参数记录下来（不 spawn 模型进程），断言它只有基线字段。
+{
+  const threadOptions = buildCodexThreadOptions({ workingDirectory: '/tmp/wally-boundary-ws' });
+  const threadJson = JSON.stringify(threadOptions);
+  const allowed = new Set([
+    'sandboxMode',
+    'approvalPolicy',
+    'workingDirectory',
+    'skipGitRepoCheck',
+    'networkAccessEnabled',
+    'webSearchMode',
+    'model',
+  ]);
+  check(
+    'Codex thread 参数只有基线字段',
+    Object.keys(threadOptions).every((k) => allowed.has(k)),
+    threadJson,
+  );
+  check(
+    'Codex thread 参数没有音频通道/采样/麦克风句柄',
+    !/pcm|realtime|localaudio|microphone|audio_|samples|sounddevice|avfoundation/i.test(threadJson),
+    threadJson,
+  );
+  check(
+    'Codex 基线保持只读、无网络、关闭检索',
+    threadOptions.sandboxMode === 'read-only'
+      && threadOptions.approvalPolicy === 'never'
+      && threadOptions.networkAccessEnabled === false
+      && threadOptions.webSearchMode === 'disabled',
+    threadJson,
+  );
+}
 
 const files = fs.readdirSync(SRC).filter((name) => name.endsWith('.ts'));
 const audioCapture = [];
@@ -157,7 +192,7 @@ check('事件桥接收 cognitive.request', bridge.includes("case 'cognitive.requ
     },
     clientFactory: async () => fakeClient,
     sink: { write() {} },
-    credentials: () => ({ apiKey: 'sk-test' }),
+    credentials: () => ({ apiKey: 'test-api-key' }),
   });
   const outcome = runRow ? await executor.run(runRow.run_id) : 'skipped';
   const codexJson = JSON.stringify(codexCalls);
