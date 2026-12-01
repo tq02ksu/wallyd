@@ -349,10 +349,11 @@ def test_task_submit_route_is_implemented_for_fake_motion(spec):
 
     operation = spec["paths"]["/v1/tasks"]["post"]
     assert operation["operationId"] == route.operation_id
-    # 契约描述必须与实现状态一致：GH-86 在 --sim/fake Motion 下返回 200，
-    # 非 sim 才是 503；不能再宣称「路由已声明但能力未实现」。
+    # 契约描述必须与实现状态一致：GH-86 fake Motion 与 GH-89 串口 Device Adapter
+    # 都返回 200；没有 Motion 端口/链路未就绪才是 503。
     description = operation["description"]
-    assert "GH-86" in description
+    assert "GH-89" in description
+    assert "串口 Device Adapter" in description
     assert "已实现" in description
     assert "503/E_UNAVAILABLE" in description
     assert "契约先行，路由已声明但能力未实现" not in description

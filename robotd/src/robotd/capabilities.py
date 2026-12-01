@@ -89,7 +89,7 @@ def default_capabilities() -> list[Capability]:
             public_name="robot_stop",
             group="motion",
             implementation=Implementation.IMPLEMENTED,
-            summary="有序停止：本地状态与任务表已实现，板侧 stop 下发（真机串口待 R11）",
+            summary="有序停止：本地状态与任务表已实现，串口板侧 stop 帧为无 id 最高优先级命令",
             exclusivity=Exclusivity.SOFT,
             requires_approval=False,
         ),
@@ -140,15 +140,15 @@ def default_capabilities() -> list[Capability]:
             summary="从 paused 恢复原任务；不新建任务、不重新签发审批凭据",
             requires_approval=False,
         ),
-        # GH-86：submitTask(move_distance) 已由 Task Executive 接入 fake Motion，
-        # 但不接真机；没有 fake Motion（非 --sim）时 handler 明确 503/E_UNAVAILABLE。
-        # 它不进 MCP 工具面（契约 x-mcp-exclude）。
+        # GH-86/89：submitTask(move_distance) 由 Task Executive 接入 Motion 端口：
+        # --sim 用 fake Motion，真机模式用串口 Device Adapter。没有可用端口或串口
+        # 打开失败时明确 503/E_UNAVAILABLE。它不进 MCP 工具面（契约 x-mcp-exclude）。
         Capability(
             name="task.submit",
             public_name="task_submit",
             group="tasks",
             implementation=Implementation.IMPLEMENTED,
-            summary="提交 move_distance 任务并返回 TaskHandle（fake Motion；不接真机）",
+            summary="提交 move_distance 任务并返回 TaskHandle（fake/串口 Motion）",
             exclusivity=Exclusivity.MOTION,
             requires_approval=False,
             mcp_exclude=True,

@@ -282,11 +282,12 @@ export interface paths {
          *     - 资源占用 → `409/E_BUSY`；Task Executive 未就绪 → `503/E_UNAVAILABLE`；
          *       板侧链路不可用 → `503/E_LINK`。都不排队、不伪造受理。
          *
-         *     **当前状态（GH-86）**：`--sim` 下已实现离线纵向链——受理后创建
-         *     `RobotTask` + `ActionEpisode`，由 fake Motion 产生 `motion.done` /
-         *     `motion.aborted`，Task Executive 消费事实并提交终态。真实串口运动适配
-         *     尚未实现：没有 fake Motion（非 `--sim`）时仍返回 `503/E_UNAVAILABLE`，
-         *     不创建任务、不伪造 `task_id`。
+         *     **当前状态（GH-89）**：受理后创建 `RobotTask` + `ActionEpisode`，串口运动
+         *     路径已实现。`--sim` 用 fake Motion；非 `--sim` 由串口 Device Adapter 打开端口、回读
+         *     `hello.steps_per_m`、把 `distance_m` 换算成板侧步数并发送 `velocity` 心跳，
+         *     再把 `motion.done` / `motion.aborted` 交给 Task Executive 收尾。串口打开
+         *     失败、没有可用 Motion 端口或板侧链路未就绪时返回明确
+         *     `503/E_UNAVAILABLE`/`503/E_LINK`，不创建任务、不伪造 `task_id`。
          */
         post: operations["task_submit"];
         delete?: never;
@@ -481,6 +482,12 @@ export interface components {
             /** @description 与 RobotState.mode 同一推导函数 */
             mode?: string;
             pid?: number;
+            /**
+             * @description 设备级失败原因（当前为串口打开/握手失败）。`null` 表示没有记录到设备级失败；
+             *     非 null 时 `esp32` 不会是 `ready`，运动能力应显式返回 `E_UNAVAILABLE`/`E_LINK`。
+             *     这是给现场排障的可读原因，不是物理状态证明。
+             */
+            device_error?: string | null;
         };
         /**
          * @description 机器人整体状态的**单次一致性视图**。调用方不得拆成多个查询再拼接。

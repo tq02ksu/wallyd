@@ -130,6 +130,23 @@ def _lifecycle_for(state: TaskState, reason: str | None) -> str:
     return state.value
 
 
+def _motion_start_error(exc: BaseException) -> TaskError:
+    """设备启动异常 → TaskResult.error（保留原始码与可读消息）。"""
+    if isinstance(exc, RobotdError):
+        return TaskError(exc.code.value, exc.message, dict(exc.details))
+    return TaskError(ErrorCode.INTERNAL.value, f"运动启动失败：{exc}")
+
+
+def _motion_start_reason(error: TaskError) -> str:
+    """设备启动失败 → ``task.failed.reason`` 的稳定内部原因（发事件前再映射）。"""
+    return {
+        ErrorCode.LINK.value: "link_lost",
+        ErrorCode.TIMEOUT.value: "timeout",
+        ErrorCode.BOARD.value: "device_fault",
+        ErrorCode.UNAVAILABLE.value: "device_fault",
+    }.get(error.code, "internal")
+
+
 def _timer_schedule(delay_ms: int, fn: Callable[[], None]) -> threading.Timer:
     """一次性定时（不是轮询）。daemon 线程，进程退出不阻塞。"""
     timer = threading.Timer(max(0, int(delay_ms)) / 1000.0, fn)
@@ -153,6 +170,7 @@ class TaskExecutive:
         pause_max_seconds: float = 120.0,
         schedule: Callable[[int, Callable[[], None]], Any] | None = None,
         announcer: SystemAnnouncer | None = None,
+        device_error: Callable[[], str | None] | None = None,
     ) -> None:
         self._kernel = kernel
         self._arbiter = arbiter
@@ -163,6 +181,7 @@ class TaskExecutive:
         self._pause_max_seconds = float(pause_max_seconds)
         self._schedule = schedule or _timer_schedule
         self._announcer = announcer
+        self._device_error = device_error or (lambda: None)
         self._lock = threading.RLock()
         #: 每次受理的运动启动许可：task_id → gate。终态/安全停止后撤销。
         self._start_gates: dict[str, MotionStartGate] = {}
@@ -260,7 +279,8 @@ class TaskExecutive:
     ) -> RobotTask:
         """``submitTask(move_distance)``：受理即建 RobotTask + ActionEpisode。
 
-        只负责受理与记录；动作由 fake Motion 驱动（本轮不接真机）。同一进程内的
+        只负责受理与记录；动作由注入的 Motion 端口驱动（fake 或串口 Device
+        Adapter）。同一进程内的
         ``Idempotency-Key`` 与相同参数返回同一个 ``task_id``，参数不同返回
         ``409/E_STATE``；参数相等性包含 ``distance_m`` 与显式 ``speed_mps``。
 
@@ -299,13 +319,22 @@ class TaskExecutive:
             self._guard.check_intent(intent)
             motion = self._motion_port()
             if motion is None:
+                reason = self._device_error()
+                details: dict[str, Any] = {"capability": "task.submit"}
+                if reason:
+                    details["device_error"] = reason
                 raise RobotdError(
                     ErrorCode.UNAVAILABLE,
-                    "move_distance 需要 fake Motion（仅 --sim）；未接真机运动适配",
-                    {"capability": "task.submit"},
+                    "move_distance 没有可用的 Motion 适配"
+                    + (f"：{reason}" if reason else "（仅 --sim 有 fake Motion）"),
+                    details,
                 )
             # 链路/设备状态在执行边界判定；失败时 commit 还没发生，零任务、零帧。
             self._kernel.read(self._guard.check_execution)
+            # 设备侧换算校验（例如 steps_per_m 缺失 / 距离小于一步）必须在建任务前。
+            validate = getattr(motion, "validate_move", None)
+            if callable(validate):
+                validate(distance_m=signature["distance_m"], speed_mps=signature["speed_mps"])
             task = self.submit("task_submit", Exclusivity.MOTION, action="move_distance")
             if idempotency_key:
                 self._idempotency[idempotency_key] = (signature, task.task_id)
@@ -316,14 +345,26 @@ class TaskExecutive:
 
         # 锁外启动：设备写入阻塞不会占住任务锁，取消/安全停止因此不会被饿死。
         if not gate.revoked:
-            motion.start(
-                task_id=task.task_id,
-                episode_id=task.episode_id,
-                action="move_distance",
-                distance_m=signature["distance_m"],
-                speed_mps=signature["speed_mps"],
-                start_gate=gate,
-            )
+            try:
+                motion.start(
+                    task_id=task.task_id,
+                    episode_id=task.episode_id,
+                    action="move_distance",
+                    distance_m=signature["distance_m"],
+                    speed_mps=signature["speed_mps"],
+                    start_gate=gate,
+                )
+            except Exception as exc:  # noqa: BLE001 - 设备启动失败必须落明确终态
+                current = self.get(task.task_id)
+                if current.terminal:
+                    # 并发的 stop/cancel 已经赢得终态：保留第一个终态，不覆盖。
+                    return current
+                error = _motion_start_error(exc)
+                reason = _motion_start_reason(error)
+                self.finish(task.task_id, TaskState.FAILED, error=error, reason=reason)
+                if isinstance(exc, RobotdError):
+                    raise
+                raise RobotdError(ErrorCode.INTERNAL, f"运动启动失败：{exc}") from exc
         # 读回权威记录：start 期间可能已被取消/安全停止终结。
         return self.get(task.task_id)
 
@@ -350,7 +391,7 @@ class TaskExecutive:
 
     # ------------------------------------------------------------ 动作事实消费
     def handle_motion_event(self, event_type: str, payload: Mapping[str, Any]) -> RobotTask | None:
-        """消费 fake Motion 的 ``motion.done`` / ``motion.aborted``。
+        """消费 Motion 端口的 ``motion.done`` / ``motion.aborted``。
 
         事件本身只表达动作回合事实（内核里 ``no_state``），终态由这里在**一次**
         提交里完成：先收尾 ActionEpisode，再推进 RobotTask 终态，最后投影
@@ -487,7 +528,7 @@ class TaskExecutive:
             self._safety_stop_depth = max(0, self._safety_stop_depth - 1)
 
     def _discard_motion_episode(self, task_id: str) -> None:
-        """终态提交后丢弃本地动作回合记录（fake-only，不是物理停止声明）。"""
+        """终态提交后丢弃本地动作回合记录（撤销 gate、停心跳；不是物理停止声明）。"""
         gate = self._start_gates.pop(task_id, None)
         if gate is not None:
             gate.revoke()

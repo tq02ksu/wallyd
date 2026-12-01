@@ -93,6 +93,10 @@ class FakeMotion:
             # 撤销/终态之后不再落帧：RLock 下的「检查 + 写一帧」由 gate 保证。
             start_gate.emit_frame(lambda: self._record_frame(move))
 
+    def validate_move(self, *, distance_m: float, speed_mps: float | None = None) -> None:
+        """fake 没有单位换算；参数包线由 RuntimeGuard 负责。"""
+        del distance_m, speed_mps
+
     def _record_frame(self, move: _ActiveMove) -> None:
         with self._lock:
             self._active.add(move.task_id)
