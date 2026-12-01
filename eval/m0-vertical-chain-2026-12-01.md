@@ -350,6 +350,81 @@ $ git diff --check
 （无输出，退出码 0）
 ```
 
+### 复核（第二轮容器，同一工作树内容）
+
+可执行项在新容器里复跑；机器人 lane（`uv run` / pytest）因环境缺少 CPython 3.11、
+pytest 与网络，且 `HOME` 下 uv 缓存只读而无法重跑，如实标注为未运行，而不是通过：
+
+```text
+$ python3 eval/m0-vertical-chain/run_m0_chain.py
+RESULT: PASS — 全部判据在 fake transport 上成立（L3）
+
+$ npm run contract:check
+OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
+
+$ python3 scripts/ci/check_imports.py --root .
+import contract ok
+
+$ bash scripts/ci/check-static.sh
+OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
+Baseline validation passed
+Source lint passed: 51 Node, 17 shell, 118 Python, 23 JSON, 3 YAML
+task/action contract checks passed
+
+$ npm --prefix agentd run typecheck
+> tsc --noEmit                      # 退出码 0
+
+$ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)
+全部通过
+$ (cd agentd && node --experimental-strip-types tests/unit/event-templates.mjs)
+全部通过
+$ (cd agentd && node --experimental-strip-types tests/contract/event-payloads.mjs)
+全部通过
+
+$ (cd robotd && uv run --locked python -m pytest -q)
+error: Could not acquire lock
+  Caused by: Could not create temporary file
+  Caused by: Read-only file system (os error 30) at path "/data/agent-dev/.cache/uv/.tmpEplNSP"
+
+$ bash scripts/ci/run-gates.sh
+[1/5] static checks
+… task/action contract checks passed
+[2/5] Python robot runtime checks and tests
+[robotd] import contracts
+error: Could not acquire lock
+  Caused by: Could not create temporary file
+  Caused by: Read-only file system (os error 30) at path "/data/agent-dev/.cache/uv/.tmpoHjKRc"
+
+$ (cd agentd && npm test)
+Error: listen EPERM: operation not permitted 127.0.0.1
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+```
+
+环境失败与分支无关（不是把失败写成通过）：
+
+```text
+$ git diff --name-only origin/main...HEAD
+docs/design/GH-90.md
+docs/index.md
+eval/m0-vertical-chain-2026-12-01.md
+eval/m0-vertical-chain/run_m0_chain.py
+robotd/tests/helpers.py
+robotd/tests/integration/test_m0_vertical_chain.py
+robotd/tests/integration/test_serial_motion_vertical.py
+
+$ git diff --name-only origin/main...HEAD -- \
+    robotd/tests/contract/test_approval_gate.py robotd/tests/integration/test_api_http.py
+（无输出）
+```
+
+上一节 pytest 原文中报错的 `test_approval_gate.py` / `test_api_http.py` 本分支未改动，
+traceback 停在 `socket.listen → PermissionError`，是该沙箱缺少监听能力；`uv run` 在
+读取锁文件前就因只读缓存退出。两处都是环境级失败，最终仍以 CI 的机器人 lane 为准。
+
+取证脚本本身也做了变异检查：把 `motion.done` 的 `evidence` 期望从 `board_reported`
+改成 `unknown` 后，脚本以 `RESULT: FAIL (1 项)` 退出（退出码 1），说明上文的 PASS
+不是恒真打印，而是逐条判据真的在比对。
+
 ## 已知缺口（不在本票修）
 
 1. **#98 板侧事实归属**：`motion.done` 不带 `task_id`，晚到事实会退到「最近一个动作」。
