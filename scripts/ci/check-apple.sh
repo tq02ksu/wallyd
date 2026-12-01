@@ -132,6 +132,13 @@ if ! grep -q 'func classifyServeCommand(' scripts/apple/Sources/BridgeCore/Gener
     printf '[apple] extracted core has no classifyServeCommand; the serve command surface drifted\n' >&2
     exit 1
 fi
+# GH-88: the parallel Safety Word ear's lexicon/negation gate must travel with the
+# core, otherwise the XCTest proves nothing and the bridge could report a phrase
+# robotd's authoritative list would reject.
+if ! grep -q 'struct SafetyWordGate' scripts/apple/Sources/BridgeCore/Generated.swift; then
+    printf '[apple] extracted core has no SafetyWordGate; the Safety Word ear drifted\n' >&2
+    exit 1
+fi
 if ! grep -q 'WALLY_AUDIO_TEST_HARNESS' scripts/apple/Sources/BridgeCoreHarness/Generated.swift; then
     printf '[apple] harness copy has no WALLY_AUDIO_TEST_HARNESS block; the flag would prove nothing\n' >&2
     exit 1

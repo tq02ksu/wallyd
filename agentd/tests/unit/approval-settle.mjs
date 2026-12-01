@@ -282,6 +282,13 @@ function utterance(approvalId, utteranceId, text, { startedAt, erle } = {}) {
   const ts = startedAt ?? new Date(opens + 1000).toISOString();
   feed('speech.started', { utterance_id: utteranceId, aec_erle_db: erle }, ts);
   feed('speech.final', { utterance_id: utteranceId, text, stop_reason: 'endpoint' });
+  // GH-88：speech.final 只是音频事实；robotd 判定为复杂的文本才产生 cognitive.request。
+  feed('cognitive.request', {
+    request_id: `cog-${utteranceId}`,
+    utterance_id: utteranceId,
+    text,
+    context: { source: 'voice', stop_reason: 'endpoint' },
+  });
 }
 
 // ---------------------------------------------------------------- 判定谓词

@@ -296,6 +296,134 @@ final class SystemASREngine: ASREngine, @unchecked Sendable {
     }
 }
 
+/// GH-88：与普通 ASR 并行的 Safety Word 旁路。
+///
+/// 它订阅**同一条 post-AEC `FrameBus`**，但拥有自己的识别器、自己的滚动轮次和自己
+/// 的队列：普通 ASR 的 partial/final 被 barge_in、取消或静音收尾都不会让它沉默。
+/// 它只上报事实 `safety_word {utterance_id, text, revision}`；robotd 用固定词表复核后
+/// 走唯一的 `SafetyStop.request_stop()`，这里不是第二条停路。
+final class SafetyWordEar: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "mac_speech.serve.safety_word")
+    private let localeID: String
+    private let currentUtteranceId: () -> String?
+    private let emit: ([String: Any]) -> Void
+
+    private var engine: SystemASREngine?
+    private var gate = SafetyWordGate()
+    private var activeId: String?
+    private var lastText = ""
+    private var lastChangeMs = 0
+    private var beganAtMs = 0
+    private var beginFailedAtMs: Int?
+    private var seq = 0
+
+    /// 连续这么久没有新的转写就认为这一轮说完，换一个干净的识别器；否则滚动转写会
+    /// 一直变长，用户第二次说「停」时整段文本早已不等于词表项。
+    private let idleResetMs = 1200
+    /// 未命中却一直变长时也强制换轮，限制内存与识别延迟。
+    private let maxChars = 64
+    /// 一轮最多跑这么久就换识别器。没有这句话时，长时间静音会让旁路的临时录音和
+    /// 滚动转写无界增长；30 s 远长于一句安全词，换轮不会漏掉随后的「停」。
+    private let maxSegmentMs = 30_000
+    /// 识别器启动失败后的重试间隔。没有它时每一帧都会新建一个注定失败的识别器，
+    /// 在 ASR 资产缺失的机器上会变成持续的任务与临时文件风暴。
+    private let retryAfterFailureMs = 2000
+
+    init(localeID: String, currentUtteranceId: @escaping () -> String?,
+         emit: @escaping ([String: Any]) -> Void) {
+        self.localeID = localeID
+        self.currentUtteranceId = currentUtteranceId
+        self.emit = emit
+    }
+
+    func feed(_ frame: AudioFrame) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.needsReset(frame.capturedAtMs) { self.reset() }
+            if self.engine == nil {
+                if let failed = self.beginFailedAtMs,
+                   frame.capturedAtMs - failed < self.retryAfterFailureMs { return }
+                self.beginFailedAtMs = nil
+                self.begin(format: frame.buffer.format)
+            }
+            self.engine?.feed(frame)
+        }
+    }
+
+    private func needsReset(_ now: Int) -> Bool {
+        guard engine != nil else { return false }
+        if now - beganAtMs >= maxSegmentMs { return true }
+        if !lastText.isEmpty, now - lastChangeMs >= idleResetMs { return true }
+        return lastText.count > maxChars
+    }
+
+    private func reset() {
+        guard let engine else { return }
+        self.engine = nil
+        activeId = nil
+        lastText = ""
+        // 新的一轮是新的转录，允许同一句「停」再次命中。
+        gate = SafetyWordGate()
+        Task { _ = await engine.finish() }
+    }
+
+    private func begin(format: AVAudioFormat) {
+        seq += 1
+        let earId = "safety-\(seq)"
+        activeId = earId
+        lastText = ""
+        lastChangeMs = ms()
+        beganAtMs = lastChangeMs
+        let window = SpeechWindow()
+        window.started(0)
+        let engine = SystemASREngine(localeID: localeID)
+        self.engine = engine
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await engine.begin(utteranceId: earId, format: format, autoEndpoint: false,
+                                       window: window) { event in
+                    self.queue.async { self.handle(event, earId: earId) }
+                }
+            } catch {
+                // 识别器起不来时释放这一轮并退避重试；同时留下可见的诊断事实。
+                // 先尽力收尾，删除 begin 可能已经建好的临时录音。
+                Task { _ = await engine.finish() }
+                self.queue.async {
+                    guard self.activeId == earId else { return }
+                    self.engine = nil
+                    self.activeId = nil
+                    self.beginFailedAtMs = ms()
+                }
+                emitLine(["ev": "safety_word_ear_error", "message": "\(error)",
+                          "ts_mono_ns": monoNs(), "t_ms": ms()])
+            }
+        }
+    }
+
+    private func handle(_ event: [String: Any], earId: String) {
+        guard activeId == earId else { return }
+        let name = event["ev"] as? String ?? ""
+        // SystemASREngine 的 partial 与 final_chunk 都带“截至目前的完整文本”，
+        // 所以这里不需要自己拼增量。
+        guard name == "partial" || name == "final_chunk" else { return }
+        let text = event["text"] as? String ?? ""
+        guard !text.isEmpty else { return }
+        // 只有在转写真的变化时才刷新空闲计时：识别器可能重复回放同一段 volatile 结果，
+        // 若把它也算“有新内容”，静音切轮永远不会发生，第二句「停」会被并进第一句。
+        if text != lastText {
+            lastText = text
+            lastChangeMs = ms()
+        }
+        guard let phrase = gate.observe(text, nowMs: ms()) else { return }
+        // 主 ASR 有活动轮次时复用同一个 utterance_id，让 robotd 按轮次去重（同一句
+        // 「停」不会被两条耳朵各报一次）；主 ASR 被阻断时用旁路自己的 id，停止照常发生。
+        let uid = currentUtteranceId() ?? "\(earId)-hit-\(ms())"
+        emit(["ev": "safety_word", "utterance_id": uid, "text": phrase, "revision": seq,
+              "ts_mono_ns": monoNs(), "t_ms": ms()])
+    }
+}
+
 final class SherpaASREngine: ASREngine {
     let name = "sherpa"
     func begin(utteranceId: String, format: AVAudioFormat, autoEndpoint: Bool,
@@ -599,6 +727,9 @@ final class ServeBridgeV2: @unchecked Sendable {
     // Mute.
     var muted = false
 
+    // GH-88：同一条 post-AEC 音频上的独立 Safety Word 旁路（仅 system ASR 后端）。
+    var safetyEar: SafetyWordEar?
+
     var dumpFile: AVAudioFile?
     var dumpPath: String?
     var micUID: String?
@@ -636,6 +767,17 @@ final class ServeBridgeV2: @unchecked Sendable {
         }
         frameBus.subscribe("asr") { [weak self] frame in
             self?.asrQueue.async { self?.handleASRFrame(frame) }
+        }
+        // Safety Word 与普通 ASR 是同一份处理后音频的兄弟消费者：普通轮次被取消、
+        // barge_in 或静音收尾时，这条旁路仍然看得到音频并上报事实。
+        if asrBackend == .system {
+            let ear = SafetyWordEar(localeID: localeID, currentUtteranceId: { [weak self] in
+                guard let self else { return nil }
+                self.lock.lock(); defer { self.lock.unlock() }
+                return self.active?.id
+            }, emit: { emitLine($0) })
+            safetyEar = ear
+            frameBus.subscribe("safety_word") { [weak ear] frame in ear?.feed(frame) }
         }
         captureQueue.async { [weak self] in self?.captureLoop() }
         ttsRenderQueue.async { [weak self] in self?.renderLoop() }

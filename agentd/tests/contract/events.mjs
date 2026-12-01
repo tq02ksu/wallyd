@@ -221,6 +221,21 @@ try {
   check('route.clarify 必填 question', clarify.required_fields.includes('question'));
   check('route.clarify summary 用 question', clarify.summary.includes('{question}'));
   check('route.clarify 的 reason 是可选的结构化原因', !clarify.required_fields.includes('reason'));
+
+  // GH-88：agentd 只接收 robotd 判定为复杂的 cognitive.request。
+  const { NODE_EVENT_TYPES } = await import('../../src/agentd/robotd-events.ts');
+  check('agentd 订阅 cognitive.request', NODE_EVENT_TYPES.includes('cognitive.request'));
+  check('agentd 不订阅 speech.partial', !NODE_EVENT_TYPES.includes('speech.partial'));
+  check('agentd 不订阅 audio.state', !NODE_EVENT_TYPES.includes('audio.state'));
+  check('agentd 不订阅任何 pcm/audio 流事件', !NODE_EVENT_TYPES.some((t) => /pcm|realtime|localaudio/i.test(t)));
+  const codexHarness = fs.readFileSync(
+    path.resolve(HERE, '..', '..', 'src', 'agentd', 'harness-codex.ts'),
+    'utf8',
+  );
+  check(
+    'Codex 基线配置没有麦克风/PCM/realtime/localAudio',
+    !/microphone|pcm|realtime|localAudio/i.test(codexHarness),
+  );
 } finally {
   await runtime.close();
 }

@@ -66,6 +66,7 @@ export const NODE_EVENT_TYPES = [
   'speech.speech_ended',
   'speech.endpoint',
   'speech.final',
+  'cognitive.request',
   'speech.interrupted',
   'speech.tts_started',
   'speech.tts_finished',

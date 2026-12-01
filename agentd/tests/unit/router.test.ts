@@ -48,7 +48,7 @@ check('去开头语气词', normalizeInput('嗯，停') === '停', normalizeInpu
 console.log('— 问题表格：六类用例');
 {
   const r = matchRoute('停下来', ctx);
-  check('「停下来」→ stop_robot', matched(r, 'stop_robot'), show(r));
+  check('「停下来」→ agentd 不接管（robotd 音频边界负责 Safety Word）', r.kind === 'none', show(r));
 }
 {
   const r = matchRoute('别停', ctx);
@@ -87,14 +87,14 @@ console.log('— 问题表格：六类用例');
   check('「过来」→ 识别为 come_here', clarified(matchRoute('过来', ctx), 'come_here'));
 }
 
-// ---------------------------------------------------------------- stop_robot：正 / 反 / 否定 / 歧义
-console.log('— stop_robot：正例');
+// ---------------------------------------------------------------- 停止：agentd 不再有权威快速规则
+console.log('— voice stop：agentd 规则表不接管');
 for (const s of ['停', '停止', '停下来', '快停', '立即停止', '紧急停止', '停一下', '  停止。', '停止！']) {
   const r = matchRoute(s, ctx);
-  check(`「${s}」→ fast`, matched(r, 'stop_robot'), show(r));
+  check(`「${s}」→ none（由 robotd Safety Word 处理）`, r.kind === 'none', show(r));
 }
 
-console.log('— stop_robot：反例（这些绝不能触发真实停止）');
+console.log('— voice stop：否定/疑问/词中拼接更不会在 agentd 里触发动作');
 for (const s of [
   '不要停',
   '别停',
@@ -112,7 +112,7 @@ for (const s of [
   check(`「${s}」→ 不执行`, r.kind !== 'matched', `实际 ${r.kind}`);
 }
 
-console.log('— stop_robot：否定作用域（受保护规则不被削弱）');
+console.log('— 受保护规则：否定/疑问作用域本身仍不被削弱');
 {
   const tailStop = { id: 'tail_stop', version: 1, capability: 'robot_stop', protected: true, summary: '停', patterns: [/停$/u] };
   const guarded = matchRoute('别着急，停', ctx, [tailStop]);
@@ -124,10 +124,18 @@ console.log('— stop_robot：否定作用域（受保护规则不被削弱）')
   check('非受保护规则：紧邻动词的「别」仍算否定', adjacent.kind === 'none', show(adjacent));
 }
 
-console.log('— stop_robot：歧义');
+console.log('— 受保护规则：歧义');
 {
-  const twin = { ...ruleById('stop_robot'), id: 'stop_robot_twin' };
-  const r = matchRoute('停', ctx, [ruleById('stop_robot'), twin]);
+  const stopRule = {
+    id: 'stop_local',
+    version: 1,
+    capability: 'robot_stop',
+    protected: true,
+    summary: '停',
+    patterns: [/^停$/u],
+  };
+  const twin = { ...stopRule, id: 'stop_local_twin' };
+  const r = matchRoute('停', ctx, [stopRule, twin]);
   check('两条受保护规则同时命中 → ambiguous', r.kind === 'ambiguous' && r.candidates.length === 2, show(r));
 }
 
@@ -292,7 +300,7 @@ console.log('— 守卫原因：否定 / 疑问 / 前缀污染三种原因可区
   const n = matchRoute('别着急，停下来', ctx, [tailStop]) as any;
   check('受保护规则：句中否定记成「否定」', n.kind === 'none' && n.blocked?.[0]?.reason === 'negation', show(n));
   // 受保护规则恒为 `sentence` 作用域，只判整句否定/疑问，不做前缀检查——
-  // 所以前缀污染用一条普通规则验证（`stop_robot` 的 `^停$` 锚点自己就挡住了词中拼接）。
+  // 所以前缀污染用一条普通规则验证。
   const looseTail = { ...tailStop, id: 'tail_open', protected: false };
   const p = matchRoute('继续停下来', ctx, [looseTail]) as any;
   check('非受保护规则：前缀污染记成「前缀」', p.kind === 'none' && p.blocked?.[0]?.reason === 'prefix', show(p));
@@ -318,19 +326,43 @@ for (const s of ['帮我看看这是什么', '你好', '', '  ', '往前走两�
 
 console.log('— 能力不存在 → 澄清（不假装执行）');
 {
-  const r = matchRoute('停止', { available: new Set(['robot_speak']) });
+  const stopRule = {
+    id: 'stop_local',
+    version: 1,
+    capability: 'robot_stop',
+    protected: true,
+    summary: '停',
+    patterns: [/^停$/u],
+  };
+  const r = matchRoute('停', { available: new Set(['robot_speak']) }, [stopRule]);
   check('没有 robot_stop 时澄清', r.kind === 'clarify', r.kind);
   check('澄清说明缺什么', r.kind === 'clarify' && r.missing.includes('capability:robot_stop'), show(r));
 }
 {
-  const r = matchRoute('停止', { available: null });
-  check('能力表未知时仍可路由', r.kind === 'matched', r.kind);
+  const stopRule = {
+    id: 'stop_local',
+    version: 1,
+    capability: 'robot_stop',
+    protected: true,
+    summary: '停',
+    patterns: [/^停$/u],
+  };
+  const r = matchRoute('停', { available: null }, [stopRule]);
+  check('自定义受保护规则在能力表未知时仍可路由', r.kind === 'matched', r.kind);
 }
 
 console.log('— 受保护规则优先，扩展规则不能延迟它');
 {
+  const stopRule = {
+    id: 'stop_local',
+    version: 1,
+    capability: 'robot_stop',
+    protected: true,
+    summary: '停',
+    patterns: [/^停止$/u],
+  };
   const rules = [
-    ruleById('stop_robot'),
+    stopRule,
     {
       id: 'greet',
       version: 1,
@@ -347,7 +379,7 @@ console.log('— 受保护规则优先，扩展规则不能延迟它');
     },
   ];
   const r = matchRoute('停止', ctx, rules);
-  check('冲突时 STOP 胜出（含新增运动规则）', matched(r, 'stop_robot'), show(r));
+  check('冲突时受保护 STOP 胜出（含新增运动规则）', matched(r, 'stop_local'), show(r));
 }
 
 console.log('— 多条非受保护规则同时命中 → 歧义，不按第一条执行');
@@ -457,12 +489,10 @@ console.log('— GH-12：上一轮是 robot_follow 时，「慢一点」命中 s
 // ---------------------------------------------------------------- 版本与历史
 console.log('— 可追溯标识：新增规则不改写历史');
 {
-  const stop = ruleById('stop_robot');
-  check('stop_robot 仍是 stop_robot@1', ruleTag(stop) === 'stop_robot@1', ruleTag(stop));
-  check('stop_robot 仍受保护且映射 robot_stop', stop.protected === true && stop.capability === 'robot_stop');
+  check('agentd 不再注册 stop_robot', !FAST_RULES.some((r) => r.id === 'stop_robot'));
   check(
-    '本版规则表就是 stop_robot / follow_me / come_here / slow_down 四条',
-    FAST_RULES.map((r) => r.id).join(',') === 'stop_robot,follow_me,come_here,slow_down',
+    '本版规则表就是 follow_me / come_here / slow_down 三条',
+    FAST_RULES.map((r) => r.id).join(',') === 'follow_me,come_here,slow_down',
     FAST_RULES.map((r) => ruleTag(r)).join(','),
   );
   check('规则 id 唯一', new Set(FAST_RULES.map((r) => r.id)).size === FAST_RULES.length);
@@ -480,7 +510,7 @@ console.log('— matchRoute 是纯函数（无 I/O / 时钟 / 环境变量）');
   const b = JSON.stringify(matchRoute('跟着我走 track:abc', Object.freeze({ available: ANY })));
   check('同样输入两次得到同样结果', a === b, `${a} != ${b}`);
   const frozen = Object.freeze(FAST_RULES.map((r) => Object.freeze(r)));
-  const c = matchRoute('停', Object.freeze({ available: ANY }), frozen as any);
+  const c = matchRoute('跟着我走 track:abc', Object.freeze({ available: ANY }), frozen as any);
   check('只读输入也能工作（不修改入参）', c.kind === 'matched');
 }
 {

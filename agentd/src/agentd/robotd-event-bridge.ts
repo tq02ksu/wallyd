@@ -3,7 +3,8 @@
  *
  * ## 边界
  *
- * robotd 只给**结构化**事件（`speech.final` 带文本与 stop_reason，不带「用户想干什么」）。
+ * robotd 只给**结构化**事件；`speech.final` 是音频事实，`cognitive.request` 是本地路由
+ * 判定为复杂后才产生的请求。两者都不带「用户想干什么」以外的执行计划。
  * 这里只做**记录与关联**，不做意图解析——意图解析属于路由（A11），不在本模块。
  * 这是 R14 那条纪律的落点：「语音事件只供 agentd 路由，robotd 不解析通用自然语言命令」。
  *
@@ -13,6 +14,7 @@
  * | --- | --- |
  * | `speech.final`（有文本） | → `speech.utterance_heard`（截断摘要，不存全文） |
  * | `speech.final`（空 / no_speech） | → `speech.no_speech`（如实记录「没听到」） |
+ * | `cognitive.request` | → `onUtteranceHeard`（进入 agentd run 路径；simple/stop 已在 robotd） |
  * | `speech.tts_finished` | → `speech.spoken`（句数与实播句数） |
  * | `speech.tts_cancelled` | → `speech.speak_cancelled` |
  * | `device.lost`(audio) / `bridge_exit` | → `speech.audio_unavailable` |
@@ -50,6 +52,12 @@ interface UtteranceStart {
   started_at: string;
   aec_erle_db: number | null;
   during_tts: boolean;
+}
+
+interface UtteranceContext {
+  started_at?: string;
+  echo: boolean;
+  speaker_id?: string;
 }
 
 export interface SpeechRouterHooks {
@@ -142,6 +150,8 @@ export class RobotdEventBridge {
   private audioAvailable: boolean | null = null;
   /** 每一轮 `speech.started` 的事实，供确认窗口判断「窗口开启之后才开始」。 */
   private utteranceStarts = new Map<string, UtteranceStart>();
+  /** final 已确认的一句话；等 robotd 的 cognitive.request 到达时再进入 run 路径。 */
+  private utteranceContexts = new Map<string, UtteranceContext>();
   /** 正在播放的 TTS response；用于判断一轮 utterance 是否发生在播报期间。 */
   private activeResponses = new Set<string>();
 
@@ -177,6 +187,10 @@ export class RobotdEventBridge {
     switch (ev.type) {
       case 'speech.final':
         this.onFinal(p);
+        return;
+
+      case 'cognitive.request':
+        this.onCognitiveRequest(p);
         return;
 
       case 'speech.ignored': {
@@ -335,8 +349,8 @@ export class RobotdEventBridge {
   /**
    * 安全停止（板侧看门狗/障碍物/掉线或用户停止）→ run 的结构化 blocking_reason。
    *
-   * 归属只用 robotd 给出的 `task_id`：语音「停」本身就是一次 run，若退回
-   * `activeRun()` 会把这条停止指令自己取消掉。找不到对应 run 时只记事件，不猜。
+   * 归属只用 robotd 给出的 `task_id`；找不到对应 run 时只记事件，不猜
+   * `activeRun()`，避免把无关的活动任务当成停止对象。
    * run 已终结时不改写状态（例如任务已经 succeeded，事后到的停止不能回溯改判）。
    */
   private onSafetyStop(p: Record<string, unknown>): void {
@@ -450,16 +464,53 @@ export class RobotdEventBridge {
       ? info.during_tts || (info.aec_erle_db !== null && info.aec_erle_db < ECHO_ERLE_MAX_DB)
       : false;
     this.utteranceStarts.delete(utteranceId);
+    this.utteranceContexts.set(utteranceId, {
+      started_at: info?.started_at,
+      echo,
+      speaker_id: typeof p.speaker_id === 'string' && p.speaker_id ? p.speaker_id : undefined,
+    });
+    if (this.utteranceContexts.size > 200) {
+      const first = this.utteranceContexts.keys().next().value;
+      if (first !== undefined) this.utteranceContexts.delete(first);
+    }
+  }
 
-    // 交给路由层（A11）。这里只转发，不做任何解释。
+  /**
+   * robotd 本地路由判定为复杂的请求才进入 run。`speech.final` 仍是音频审计事实，
+   * 但不直接触发 agentd 的语音 run；简单移动和 Safety Word 已经在 robotd 内完成。
+   */
+  private onCognitiveRequest(p: Record<string, unknown>): void {
+    const utteranceId = typeof p.utterance_id === 'string' ? p.utterance_id : '';
+    const text = typeof p.text === 'string' ? p.text.trim() : '';
+    const ctx = (p.context ?? {}) as Record<string, unknown>;
+    if (!utteranceId || !text) {
+      this.hooks.log?.('忽略缺少 utterance_id/text 的 cognitive.request', {
+        utterance_id: utteranceId,
+        text_len: text.length,
+      });
+      return;
+    }
+    // 防御 #88：被 barge_in / cancelled / muted 收尾的一轮，即使 robotd 那边漏发，
+    // 也不能借 cognitive.request 重新进入 run。robotd 已在路由层拦住中断 final，
+    // 这里是事件桥侧的第二道闸。
+    const stopReason = typeof ctx.stop_reason === 'string' ? ctx.stop_reason : undefined;
+    if (isInterrupted(stopReason)) {
+      this.utteranceContexts.delete(utteranceId);
+      this.hooks.log?.('被中断的一轮不作为认知请求提交', {
+        utterance_id: utteranceId,
+        stop_reason: stopReason,
+      });
+      return;
+    }
+    const info = this.utteranceContexts.get(utteranceId);
+    this.utteranceContexts.delete(utteranceId);
     this.hooks.onUtteranceHeard?.({
       utterance_id: utteranceId,
       text,
       stop_reason: stopReason,
-      route_hint: typeof p.route_hint === 'string' ? p.route_hint : undefined,
       started_at: info?.started_at,
-      echo,
-      speaker_id: typeof p.speaker_id === 'string' && p.speaker_id ? p.speaker_id : undefined,
+      echo: info?.echo ?? false,
+      speaker_id: info?.speaker_id,
     });
   }
 

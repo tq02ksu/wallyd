@@ -8,6 +8,9 @@ macOS CI lane extracts the declarations that need no AVFoundation device:
 
   * ``struct EnergyVAD``     -- energy VAD (debounce, hysteresis, endpointing)
   * ``func splitSentences``  -- TTS sentence splitting and length bounding
+  * ``struct SafetyWordGate`` -- the parallel Safety Word ear's fixed lexicon and
+    repeat/negation guard (GH-88). robotd re-validates with the same list; this
+    gate only decides when the bridge reports a ``safety_word`` fact.
   * ``enum ServeCommand`` / ``func classifyServeCommand`` -- the serve command
     surface (GH-55). The ``#if WALLY_AUDIO_TEST_HARNESS`` cases travel with the
     copy, so compiling the same generated file with and without the flag proves
@@ -28,6 +31,7 @@ from pathlib import Path
 DECLARATIONS = (
     "struct EnergyVAD {",
     "func splitSentences(",
+    "struct SafetyWordGate {",
     "enum ServeCommand",
     "func classifyServeCommand(",
 )

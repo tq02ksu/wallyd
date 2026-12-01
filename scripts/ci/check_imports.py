@@ -27,6 +27,7 @@ from pathlib import Path
 LAYERS: tuple[tuple[str, ...], ...] = (
     ("robotd.api",),
     ("robotd.app",),
+    ("robotd.input",),
     ("robotd.safety",),
     ("robotd.task",),
     ("robotd.motion", "robotd.device"),

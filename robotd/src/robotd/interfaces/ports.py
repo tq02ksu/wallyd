@@ -47,6 +47,27 @@ class TaskCompletionPort(Protocol):
 
 
 @runtime_checkable
+class SpeechInputPort(Protocol):
+    """音频事实 → robotd 本地输入路由（GH-88）。
+
+    AudioRuntime 只转发事实；Safety Word 判定、简单移动任务与 CognitiveRequest
+    的产生都在 robotd 输入路由一侧。该端口不接收 PCM 或设备句柄。
+    """
+
+    def utterance_partial(self, utterance_id: str, revision: int, text: str) -> None: ...
+
+    def utterance_final(
+        self,
+        utterance_id: str,
+        text: str,
+        stop_reason: str | None,
+        no_speech: bool,
+    ) -> None: ...
+
+    def safety_word(self, utterance_id: str, text: str, revision: int | None = None) -> None: ...
+
+
+@runtime_checkable
 class MotionEpisodePort(Protocol):
     """动作回合端口（GH-86：fake/sim；真机运动适配属于 #89）。
 

@@ -65,6 +65,29 @@ def test_vad_and_asr_are_sibling_frame_subscribers():
     assert "private let asrQueue" in text
 
 
+def test_safety_word_ear_is_an_independent_sibling_frame_subscriber():
+    """GH-88：Safety Word 是同一 post-AEC 音频上的兄弟消费者，不是 ASR 的一个阶段。
+
+    它必须有自己的识别器与队列，只上报 ``safety_word`` 事实；停止仍由 robotd 的
+    唯一 ``request_stop`` 路径处理。桥在 Linux 上不能编译，这里用源码断言钉住边界。
+    """
+    text = source()
+    assert 'frameBus.subscribe("safety_word")' in text
+    ear = text.split("final class SafetyWordEar", 1)[1].split("final class SherpaASREngine", 1)[0]
+    assert 'DispatchQueue(label: "mac_speech.serve.safety_word")' in ear
+    assert "SystemASREngine(localeID: localeID)" in ear
+    assert '"ev": "safety_word"' in ear
+    assert "request_stop" not in ear
+    # 与普通 ASR 同一份处理音频：订阅的是 FrameBus，不是第二支麦克风或 agentd 通道。
+    assert "AudioFrame" in ear
+    assert '== "final"' not in ear  # 不把 speech.final 当前置条件
+    # 旁路不被主 ASR 的会话状态短路：不读 muted / response / engineFailed。
+    for asr_state in ("muted", "response", "engineFailed", "autoStarting"):
+        assert asr_state not in ear, f"Safety Word ear must not depend on ASR state: {asr_state}"
+    # 只有一条发布点：VAD、ASR、Safety Word 三个消费者共享同一批 post-AEC 帧。
+    assert text.count("frameBus.publish(") == 1
+
+
 def test_tts_pipeline_has_bounded_queue_and_explicit_drop_event():
     text = source()
     assert "final class BoundedTTSQueue" in text

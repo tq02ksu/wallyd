@@ -5,7 +5,9 @@
 - **桥**（``AudioBridge.app``）只管「听得见 / 说得清」：采集、AEC、VAD、ASR、合成、播放。
   它吐自己的事件名（``ready`` / ``partial`` / ``final`` / ``tts_chunk_started`` …）。
 - **本模块**管契约：utterance 生命周期、revision 单调、``no_speech`` 判定、打断仲裁、
-  ``audio.state`` 快照。**robotd 不解析自然语言**（R14 最后一条），只负责把结构化事件给 agentd。
+  ``audio.state`` 快照。本地只做**窄规则**（GH-88）：固定 Safety Word 与
+  「方向词 + 数字 + 单位」移动指令由 :mod:`robotd.input.router` 判定，其余文本作为
+  ``cognitive.request`` 交给 agentd。这里不做开放世界语义理解。
 
 ## 什么算「没听清」
 
@@ -30,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.types import DeviceStatus, now_ms
-from ..interfaces.ports import TaskCompletionPort
+from ..interfaces.ports import SpeechInputPort, TaskCompletionPort
 
 log = logging.getLogger("robotd.audio")
 
@@ -80,6 +82,15 @@ SESSION_IDLE = "idle"
 SESSION_LISTENING = "listening"
 SESSION_THINKING = "thinking"
 SESSION_SPEAKING = "speaking"
+
+#: 被外部终止的轮次终态（barge-in / 取消 / 静音 / 桥退出）。这些 final 即使带了
+#: 部分文本也不是一次完成的话：输入路由只做 Safety Word 监视与上游审计，绝不重新
+#: 生成任务或 ``cognitive.request``。定义放在这里（GH-5 的「打断判定单点」门禁），
+#: 但判定本身在 :class:`robotd.input.router.VoiceInputRouter`：调用方只能传原始
+#: ``stop_reason``，无法用额外布尔关掉这道闸。
+INTERRUPTED_STOP_REASONS: frozenset[str] = frozenset(
+    {"cancelled", "muted", "interrupted", "barge_in", "user_cancel", "bridge_exit"}
+)
 
 
 def _timer_schedule(delay_ms: int, fn: Callable[[], None]) -> threading.Timer:
@@ -157,6 +168,7 @@ class AudioRuntime:
         now: Callable[[], int] | None = None,
         schedule: Callable[[int, Callable[[], None]], Any] | None = None,
         completion: TaskCompletionPort | None = None,
+        input: SpeechInputPort | None = None,
     ) -> None:
         self._emit = emit
         self._lock = threading.RLock()
@@ -189,6 +201,8 @@ class AudioRuntime:
         #: 音频会话结束端口（由 Composition Root 注入 Task Executive）。
         #: 音频层只报事实；任务该转成什么状态不由本层决定。
         self.completion = completion
+        #: robotd 本地输入路由（GH-88）。核心层只转发事实，不判定 Safety Word 或任务。
+        self.input = input
         #: 两轮之间的最小间隔（robotd 侧防抖），可注入小值 / 0 做反向验证。
         self.inter_utterance_ms = max(0, int(inter_utterance_ms))
         self.auto_idle_timeout_ms = max(0, int(auto_idle_timeout_ms))
@@ -212,6 +226,10 @@ class AudioRuntime:
     def detach(self) -> None:
         with self._lock:
             self.bridge = None
+
+    def attach_input(self, input: SpeechInputPort | None) -> None:
+        with self._lock:
+            self.input = input
 
     @property
     def bridge_status(self) -> DeviceStatus:
@@ -606,6 +624,17 @@ class AudioRuntime:
             self._schedule_resume()
             self.emit_state()
             return
+        if name == "safety_word":
+            # 桥内并行 SafetyWordEar 的命中事实。它和 ASR 共用同一条 post-AEC 音频，
+            # 不是第二支麦克风，也不是 ASR partial 的前置条件。
+            input_port = self.input
+            if input_port is not None:
+                utterance_id = str(ev.get("utterance_id") or "")
+                text = str(ev.get("text") or ev.get("phrase") or "")
+                revision = _int(ev.get("revision"))
+                if utterance_id and text:
+                    input_port.safety_word(utterance_id, text, revision)
+            return
         if name == "ready":
             self._adopt_auto_utterance(ev)
             return
@@ -638,6 +667,9 @@ class AudioRuntime:
                 self._on_vad_speech(ev)
             return
         if name == "partial":
+            partial_text = ""
+            uid = ""
+            revision = 0
             with self._lock:
                 utt = self._utterance_for(ev)
                 if utt is None:
@@ -646,10 +678,14 @@ class AudioRuntime:
                 utt.partial = str(ev.get("text") or "")
                 revision = utt.revision
                 uid = utt.utterance_id
+                partial_text = utt.partial
             self._emit(
                 "speech.partial",
-                {"utterance_id": uid, "revision": revision, "text": self.utt.partial if self.utt else ""},
+                {"utterance_id": uid, "revision": revision, "text": partial_text},
             )
+            input_port = self.input
+            if input_port is not None:
+                input_port.utterance_partial(uid, revision, partial_text)
             return
         if name == "endpoint":
             with self._lock:
@@ -1031,6 +1067,11 @@ class AudioRuntime:
                 "no_speech": no_speech,
             },
         )
+        input_port = self.input
+        if input_port is not None:
+            # 中断终态（barge_in/cancelled/muted…）的判定归输入路由：它只做审计与
+            # Safety Word 监视，不会把被中断的一轮重新变成任务或 cognitive.request。
+            input_port.utterance_final(utt.utterance_id, text, stop_reason, no_speech)
         failed = stop_reason in {"engine_unavailable", "engine_error"}
         if failed:
             # 引擎不可用不会因重试自愈；停掉自动续听，等显式 listen 再恢复。

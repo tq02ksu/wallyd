@@ -1737,8 +1737,8 @@ export class RunService {
   /**
    * 按 robotd 任务 ID 找回对应 run（安全停止归属用，GH-57）。
    *
-   * 不按「当前活动 run」猜：语音「停」本身也会建一个 run，猜活动 run 会把
-   * 停止指令自己的 run 取消掉。只有 robotd 明确给出被停止的 task_id 时才能归属。
+   * 不按「当前活动 run」猜：停止事件可能来自 robotd 本地 Safety Word，也可能来自
+   * 板侧；只有 robotd 明确给出被停止的 task_id 时才能归属。
    */
   findRunByRobotTask(robotTaskId: string): { run_id: string; status: string } | null {
     return this.store.one<{ run_id: string; status: string }>(
@@ -1828,8 +1828,8 @@ export class RunService {
       probe = this.conversation.peek(this.clock());
     }
 
-    // 2. 忙：语音侧不排队，也不静默丢弃。
-    //    例外是受保护规则（停止）：停止是安全旁路，语音不能比 POST /api/run 更弱。
+    // 2. 忙：语音侧不排队，也不静默丢弃。GH-88 后 voice STOP 不经过这里；
+    //    受保护规则机制只服务显式注入的自定义规则表。
     const busy = this.activeRun();
     if (busy && !isProtectedUtterance(text)) {
       this.recordSpeechIgnored('busy', input.utterance_id, busy.run_id);

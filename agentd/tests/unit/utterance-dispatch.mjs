@@ -164,7 +164,7 @@ console.log('— 正常兜底：交给与 POST /api/run 相同的提交入口');
   check('返回新 run id', res.run_id === 'run-fast-1');
 }
 
-console.log('— 忙时「停」不被吞掉（受保护规则优先于忙判定）');
+console.log('— 忙时文本「停」不再由 agentd 受保护规则开通路');
 {
   const submitted = [];
   const svc = makeService((input) => {
@@ -174,9 +174,9 @@ console.log('— 忙时「停」不被吞掉（受保护规则优先于忙判定
   const active = svc.submitRun({ prompt: '正在执行的任务', route: 'harness' });
   svc.transition(active.run_id, 'executing');
   const res = svc.dispatchUtterance({ utterance_id: 'u-stop-busy', text: '停', echo: false });
-  check('停止仍被提交', res.action === 'submitted', res.action);
-  check('提交的是停止指令', submitted[0]?.text === '停', JSON.stringify(submitted));
-  check('没有记 busy 忽略', ignoredEvents('u-stop-busy').length === 0);
+  check('忙时文本「停」按普通忙处理', res.action === 'ignored_busy', res.action);
+  check('没有提交到 agentd', submitted.length === 0, JSON.stringify(submitted));
+  check('记 busy 忽略', ignoredEvents('u-stop-busy').length === 1);
   svc.cancelRun(active.run_id, '清理');
 }
 
@@ -254,6 +254,10 @@ console.log('— 事件桥把 echo 事实交给分发器（播报期间听到的
     type: 'speech.final',
     payload: { utterance_id: 'u-during-tts', text: '确认', stop_reason: 'endpoint' },
   });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: { request_id: 'cog-u-during-tts', utterance_id: 'u-during-tts', text: '确认', context: { source: 'voice' } },
+  });
   check('播报期间的 final 没有提交', submitted.length === 0, JSON.stringify(submitted));
   check(
     '事件库记录了 echo 忽略',
@@ -266,10 +270,67 @@ console.log('— 事件桥把 echo 事实交给分发器（播报期间听到的
   bridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-after-tts', aec_erle_db: 20 } });
   bridge.handle({
     type: 'speech.final',
-    payload: { utterance_id: 'u-after-tts', text: '停止', stop_reason: 'endpoint' },
+    payload: { utterance_id: 'u-after-tts', text: '往前走一步', stop_reason: 'endpoint' },
+  });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: { request_id: 'cog-u-after-tts', utterance_id: 'u-after-tts', text: '往前走一步', context: { source: 'voice' } },
   });
   check('播报结束后的 final 被提交', submitted.length === 1, JSON.stringify(submitted));
-  check('提交的是原话', submitted[0]?.text === '停止', JSON.stringify(submitted[0]));
+  check('提交的是原话', submitted[0]?.text === '往前走一步', JSON.stringify(submitted[0]));
+}
+
+console.log('— GH-88：被中断的 final 不产生 run（final 与 cognitive 两条路径都拦住）');
+{
+  const submitted = [];
+  const svc = makeService((input) => {
+    submitted.push(input);
+    return { run_id: 'run-barge' };
+  });
+  const bridge = new RobotdEventBridge({
+    events,
+    store,
+    hooks: { onUtteranceHeard: (input) => svc.dispatchUtterance(input) },
+  });
+  const before = runCount();
+  bridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-barge', aec_erle_db: 30 } });
+  bridge.handle({
+    type: 'speech.final',
+    payload: { utterance_id: 'u-barge', text: '把桌上的杯子拿过来', stop_reason: 'barge_in' },
+  });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: {
+      request_id: 'cog-u-barge',
+      utterance_id: 'u-barge',
+      text: '把桌上的杯子拿过来',
+      context: { source: 'voice', stop_reason: 'barge_in' },
+    },
+  });
+  check('barge_in 的 final 没有提交', submitted.length === 0, JSON.stringify(submitted));
+  check('barge_in 没有新建 run', runCount() === before, `${before} → ${runCount()}`);
+  const noSpeech = store.one(
+    "SELECT COUNT(*) AS n FROM events WHERE type = 'speech.no_speech' AND params_json LIKE ?",
+    '%u-barge%',
+  ).n;
+  check('barge_in 只落 no_speech 审计', noSpeech === 1, String(noSpeech));
+
+  // 反向：正常说完的同一段文本仍要能进入 run，证明上面的闸只拦中断终态。
+  bridge.handle({ type: 'speech.started', payload: { utterance_id: 'u-barge-ok', aec_erle_db: 30 } });
+  bridge.handle({
+    type: 'speech.final',
+    payload: { utterance_id: 'u-barge-ok', text: '把桌上的杯子拿过来', stop_reason: 'endpoint' },
+  });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: {
+      request_id: 'cog-u-barge-ok',
+      utterance_id: 'u-barge-ok',
+      text: '把桌上的杯子拿过来',
+      context: { source: 'voice', stop_reason: 'endpoint' },
+    },
+  });
+  check('endpoint 的同一文本仍被提交', submitted.length === 1, JSON.stringify(submitted));
 }
 
 console.log('— ERLE 门限：播报已结束但 ERLE < 6 dB 仍是回声（判据 8 的同一条路径）');
@@ -291,6 +352,10 @@ console.log('— ERLE 门限：播报已结束但 ERLE < 6 dB 仍是回声（判
     type: 'speech.final',
     payload: { utterance_id: 'u-erle-low', text: '确认', stop_reason: 'endpoint' },
   });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: { request_id: 'cog-u-erle-low', utterance_id: 'u-erle-low', text: '确认', context: { source: 'voice' } },
+  });
   check('低 ERLE 的 final 没有提交', submitted.length === 0, JSON.stringify(submitted));
   const low = ignoredEvents('u-erle-low');
   check('写了一条 speech_ignored', low.length === 1, String(low.length));
@@ -306,11 +371,15 @@ console.log('— ERLE 门限：播报已结束但 ERLE < 6 dB 仍是回声（判
     type: 'speech.final',
     payload: { utterance_id: 'u-erle-high', text: '往前走一步', stop_reason: 'endpoint' },
   });
+  bridge.handle({
+    type: 'cognitive.request',
+    payload: { request_id: 'cog-u-erle-high', utterance_id: 'u-erle-high', text: '往前走一步', context: { source: 'voice' } },
+  });
   check('高 ERLE 的 final 被提交', submitted.length === 1, JSON.stringify(submitted));
   check('提交的是原话', submitted[0]?.text === '往前走一步', JSON.stringify(submitted[0]));
 }
 
-console.log('— 窗口过期后：迟到的「确认」记账为 expired，「停」与普通指令照常提交');
+console.log('— 窗口过期后：迟到的「确认」记账为 expired，普通指令照常提交');
 {
   // 放在最后：这一段的 timeout 审批会留在库里成为「最近一次审批」，会影响后续用例。
   const submitted = [];
@@ -350,12 +419,10 @@ console.log('— 窗口过期后：迟到的「确认」记账为 expired，「�
     ignored[0]?.params_json,
   );
 
-  // 反向：死掉的窗口不能把「停」或普通指令也吞掉。
-  const stop = svc.dispatchUtterance({ utterance_id: 'u-stop-after-timeout', text: '停', echo: false });
-  check('过期后的「停」照常提交', stop.action === 'submitted', stop.action);
+  // 反向：死掉的窗口不能把普通指令吞掉。
   const normal = svc.dispatchUtterance({ utterance_id: 'u-after-timeout', text: '往前走一步', echo: false });
   check('过期后的普通指令照常提交', normal.action === 'submitted', normal.action);
-  check('提交的是原话', submitted.map((s) => s.text).join('|') === '停|往前走一步', JSON.stringify(submitted));
+  check('提交的是原话', submitted.map((s) => s.text).join('|') === '往前走一步', JSON.stringify(submitted));
   svc.cancelRun(run.run_id, '清理');
 }
 
@@ -474,6 +541,14 @@ async function runAcceptance() {
       payload,
     });
   }
+  function cognitive(utteranceId, text, timestamp = new Date().toISOString()) {
+    feed('cognitive.request', {
+      request_id: `cog-${utteranceId}`,
+      utterance_id: utteranceId,
+      text,
+      context: { source: 'voice', stop_reason: 'endpoint' },
+    }, timestamp);
+  }
   const runCount = () => runtime.store.one('SELECT COUNT(*) AS n FROM runs').n;
   const runRow = (id) => (id ? runtime.store.one('SELECT * FROM runs WHERE run_id = ?', id) : null);
   const callsTo = (p) => robotdCalls.filter((c) => c.path === p);
@@ -483,24 +558,13 @@ async function runAcceptance() {
   );
 
   try {
-    // ------------------------------------------------ 判据 1：停止 → 真 run + 真 stop
+    // ------------------------------------------------ 判据 1：停止归 robotd，agentd 不建 run / 不下发 stop
     feed('speech.started', { utterance_id: 'utt-stop', aec_erle_db: 30 });
     feed('speech.final', { utterance_id: 'utt-stop', text: '停止', stop_reason: 'endpoint' });
 
-    const stopRun = await waitFor(() => runtime.store.one(
-      'SELECT * FROM runs WHERE idempotency_key = ?',
-      'asr:utt-stop',
-    ));
-    check('判据 1：建了且只建了一条 asr run', Boolean(stopRun) && runCount() === 1, String(runCount()));
-    check('判据 1：source=asr', stopRun?.source === 'asr', stopRun?.source);
-    check('判据 1：route=fast', stopRun?.route === 'fast', stopRun?.route);
-    check('判据 1：fast_rule=stop_robot@1', stopRun?.fast_rule === 'stop_robot@1', stopRun?.fast_rule);
-    check('判据 1：幂等键 asr:<utterance_id>', stopRun?.idempotency_key === 'asr:utt-stop', stopRun?.idempotency_key);
-    const stopCall = await waitFor(() => (callsTo('/v1/robot/stop').length > 0 ? callsTo('/v1/robot/stop')[0] : null));
-    check('判据 1：robotd 真的收到 POST /v1/robot/stop', Boolean(stopCall), JSON.stringify(robotdCalls.map((c) => c.path)));
-    check('判据 1：stop 请求是 POST（不是只记了状态）', stopCall?.method === 'POST', JSON.stringify(stopCall));
-    const succeeded = await waitFor(() => (runRow(stopRun?.run_id)?.status === 'succeeded' ? true : null));
-    check('判据 1：run 走到 succeeded', succeeded === true, runRow(stopRun?.run_id)?.status);
+    await new Promise((r) => setTimeout(r, 60));
+    check('判据 1：停止不建 agentd run', runCount() === 0, String(runCount()));
+    check('判据 1：agentd 不再下发 POST /v1/robot/stop', callsTo('/v1/robot/stop').length === 0, JSON.stringify(robotdCalls.map((c) => c.path)));
     check('判据 1：事件库有 speech.utterance_heard', eventsFor('utt-stop').some((e) => e.type === 'speech.utterance_heard'));
 
     // ------------------------------------------------ 判据 2：同一 final 重放
@@ -529,6 +593,7 @@ async function runAcceptance() {
     runtime.runs.transition(active.run_id, 'executing');
     const runsBeforeBusy = runCount();
     feed('speech.final', { utterance_id: 'utt-busy', text: '往前走一步', stop_reason: 'endpoint' });
+    cognitive('utt-busy', '往前走一步');
     await new Promise((r) => setTimeout(r, 40));
     check('判据 4：忙时不新建 run', runCount() === runsBeforeBusy, `${runsBeforeBusy} → ${runCount()}`);
     const busyEvents = eventsFor('utt-busy');
@@ -556,6 +621,7 @@ async function runAcceptance() {
     const speakBefore = callsTo('/v1/robot/speak').length;
     feed('speech.started', { utterance_id: 'utt-follow', aec_erle_db: 30 });
     feed('speech.final', { utterance_id: 'utt-follow', text: '过来 track:abc', stop_reason: 'endpoint' });
+    cognitive('utt-follow', '过来 track:abc');
 
     const approval = await waitFor(() => runtime.store.one(
       'SELECT * FROM approvals ORDER BY rowid DESC LIMIT 1',
@@ -599,6 +665,7 @@ async function runAcceptance() {
     const confirmAt = new Date(windowOpensAt + 10).toISOString();
     feed('speech.started', { utterance_id: 'utt-confirm' }, confirmAt);
     feed('speech.final', { utterance_id: 'utt-confirm', text: '确认', stop_reason: 'endpoint' }, confirmAt);
+    cognitive('utt-confirm', '确认', confirmAt);
     const followCall = await waitFor(() => {
       const calls = callsTo('/v1/robot/follow');
       return calls.length > followBefore ? calls.at(-1) : null;
@@ -631,6 +698,7 @@ async function runAcceptance() {
       "SELECT COUNT(*) AS n FROM events WHERE type = 'conversation.turn_joined'",
     ).n;
     feed('speech.final', { utterance_id: 'utt-conversation-end', text: '算了', stop_reason: 'endpoint' });
+    cognitive('utt-conversation-end', '算了');
     await new Promise((r) => setTimeout(r, 40));
     check('判据 6：说「算了」不建 run', runCount() === runsBeforeEnd, `${runsBeforeEnd} → ${runCount()}`);
     check('判据 6：没有 asr run', !runtime.store.one(
@@ -653,6 +721,7 @@ async function runAcceptance() {
 
     // 结束之后下一句重新从第 1 句起：不该出现新的 turn_joined。
     feed('speech.final', { utterance_id: 'utt-after-end', text: '慢一点', stop_reason: 'endpoint' });
+    cognitive('utt-after-end', '慢一点');
     const afterEndRun = await waitFor(() => runtime.store.one(
       'SELECT * FROM runs WHERE idempotency_key = ?',
       'asr:utt-after-end',

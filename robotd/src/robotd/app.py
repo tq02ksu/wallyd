@@ -45,6 +45,7 @@ from .core.kernel import EventKernel
 from .core.state import RobotStateStore
 from .core.types import DeviceStatus, now_ms
 from .device.calibration import CalibrationService
+from .input.router import VoiceInputRouter
 from .interfaces.ports import BoardPort, Clock
 from .motion.arbiter import ResourceArbiter
 from .motion.fake import FakeMotion
@@ -164,6 +165,15 @@ class App:
             clock=self.clock,
             board=lambda: self.board,
         )
+        # GH-88：Safety Word 与本地命令路由属于 robotd；AudioRuntime 只把 partial/
+        # final 事实转进来。停止仍只调用 SafetyStop.request_stop() 这一条路径。
+        self.input = VoiceInputRouter(
+            tasks=self.tasks,
+            request_stop=self.safety.request_stop,
+            emit=self._audio_emit,
+            schedule=schedule,
+        )
+        self.audio.attach_input(self.input)
         self.calibration = CalibrationService()
 
         self._components: list[tuple[str, Any]] = []
