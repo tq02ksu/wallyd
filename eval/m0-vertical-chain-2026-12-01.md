@@ -425,6 +425,130 @@ traceback 停在 `socket.listen → PermissionError`，是该沙箱缺少监听�
 改成 `unknown` 后，脚本以 `RESULT: FAIL (1 项)` 退出（退出码 1），说明上文的 PASS
 不是恒真打印，而是逐条判据真的在比对。
 
+### 复核（第三轮容器，2026-12-01）
+
+这一轮在另一个容器里复跑，机器人 lane 这次真的跑起来了（不再只有「环境失败」）：
+系统 `python3` 是 3.10.12，沙箱没有可执行的 CPython 3.11，于是复用主仓库
+`robotd/.venv` 的 3.11 `site-packages`（pytest 9 / ruff / PyYAML），并给 pytest 9 补了
+一个只在 Python 3.10 下才需要的 `exceptiongroup` 兼容 shim；CI 的 3.11 环境不使用该
+shim。`uv run` 仍因 `HOME` 下的 uv 缓存只读而无法启动，因此直接执行等价命令。
+
+```text
+$ python3 eval/m0-vertical-chain/run_m0_chain.py
+RESULT: PASS — 全部判据在 fake transport 上成立（L3）
+# 连续 3 次运行，退出码均为 0
+
+$ npm run contract:check
+OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
+
+$ python3 scripts/ci/check_imports.py --root .
+import contract ok
+
+$ (cd robotd && ruff format --check src tests)
+89 files already formatted
+$ (cd robotd && ruff check src tests)
+All checks passed!
+
+$ (cd robotd && python3 -m pytest tests/integration/test_m0_vertical_chain.py -q)
+..............                                                           [100%]
+# 14 条用例；连续 5 次全部通过
+
+$ (cd robotd && python3 -m pytest)
+10 failed, 674 passed, 34 errors in 32.85s
+```
+
+同一台机器、同一解释器，把 `origin/main`（`d6496dc`）解包到临时目录，只跑报错的两个文件：
+
+```text
+$ (cd <origin/main 解包目录>/robotd && python3 -m pytest \
+    tests/contract/test_approval_gate.py tests/integration/test_api_http.py)
+10 failed, 4 passed, 34 errors in 10.41s
+```
+
+与分支一致：失败集合是 `test_approval_gate.py` 9 条 + `test_api_http.py` 1 条，
+34 个 error 全部落在 `test_api_http.py` 的 `socket.listen → PermissionError`；
+这两个文件本分支都没有改动。
+
+```text
+$ npm --prefix agentd run typecheck
+> tsc --noEmit                                        # 退出码 0
+
+$ npm --prefix agentd test
+…（单元套件 1024 条 ok 之后）
+Error: listen EPERM: operation not permitted 127.0.0.1
+    at Server.setupListenHandle [as _listen2] (node:net:2478:8)
+
+$ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)      # 全部通过
+$ (cd agentd && node --experimental-strip-types tests/unit/event-templates.mjs)     # 全部通过
+$ (cd agentd && node --experimental-strip-types tests/unit/announcer.mjs)           # 全部通过
+$ (cd agentd && node --experimental-strip-types tests/contract/event-payloads.mjs)  # 全部通过
+$ (cd agentd && node --experimental-strip-types tests/contract/router.mjs)          # 全部通过
+
+$ bash scripts/ci/check-static.sh
+OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
+Baseline validation passed
+Source lint passed: 51 Node, 17 shell, 118 Python, 23 JSON, 3 YAML
+task/action contract checks passed
+
+$ npm run docs:check
+OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
+
+$ git diff --check
+（无输出，退出码 0）
+```
+
+`listen EPERM` 与 `uv` 只读缓存都是沙箱能力限制，不是本分支引入的失败；机器人 lane 的
+最终判定仍以 CI（CPython 3.11、允许回环监听）为准。
+
+另外把 `git archive HEAD`（`c14ae9a`）解包到空目录（没有 `.git`、`node_modules`、
+`work/` 或 `__pycache__`）后复跑：取证脚本 `RESULT: PASS`，14 条集成用例
+`[100%]` 通过——说明这套证据不依赖工作区的未跟踪文件，符合「可重跑脚本 +
+归档输出」的要求。
+
+### CI（PR #99 质量门禁，合并树 `cc7dee4`）
+
+沙箱补不齐的两项（回环监听、macOS Swift 编译）由 CI 覆盖。PR #99 的 Quality 运行
+`46615175852` 在合并树 `cc7dee4`（`c14ae9a` × `d6496dc`）上给出：
+
+```text
+static=success
+robotd=success
+agentd=success
+integration=success
+apple=abandoned
+
+Quality gate failed:
+  apple: abandoned
+```
+
+四个代码 lane 全绿。`robotd` lane 的原始输出（job 142530271085）：
+
+```text
+[robotd] import contracts
+import contract ok
+[robotd] ruff format
+89 files already formatted
+[robotd] ruff check
+All checks passed!
+[python] ruff check src eval firmware
+All checks passed!
+[robotd] pytest
+........................................................................ [ 10%]
+...
+.....................................................................    [100%]
+```
+
+即 `uv sync --locked --extra dev --python 3.11` 之后的完整 pytest 全绿（本地同树
+收集 718 条，含本次新增的 14 条 M0 纵向链用例），说明沙箱里的 `listen EPERM`
+确实是环境限制。
+
+`apple` 不是代码失败：job 在 15 分钟超时内没有被分配 macOS 宿主 runner
+（annotation：`The job was not acquired by Runner of type hosted even after multiple
+attempts`；GitHub 同时提示 `Due to capacity constraints, jobs targeting macOS arm64
+runners may experience longer queue times`）。本票不修改 Swift，也不修改质量门禁来
+绕过它；重跑该 lane（需要 `actions:write`，本轮 token 返回 403）即可让 `quality`
+变绿，下一次推送也会触发新的运行。
+
 ## 已知缺口（不在本票修）
 
 1. **#98 板侧事实归属**：`motion.done` 不带 `task_id`，晚到事实会退到「最近一个动作」。
