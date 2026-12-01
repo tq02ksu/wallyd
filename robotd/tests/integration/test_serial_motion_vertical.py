@@ -13,108 +13,12 @@ from robotd.app import App
 from robotd.config import Config
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.safety.causes import StopCause
-from tests.helpers import FakeClock
+from tests.helpers import FakeClock, ScriptedBoard
 
 
 class _Headers:
     def __init__(self, headers: dict[str, str] | None = None) -> None:
         self.headers = dict(headers or {})
-
-
-class _Pending:
-    def __init__(
-        self,
-        *,
-        result: dict[str, Any] | None = None,
-        error: RobotdError | None = None,
-        block: bool = False,
-    ) -> None:
-        self.result = result or {}
-        self.error = error
-        self.block = block
-        self.released = threading.Event()
-
-    def wait(self, timeout_ms: int = 500) -> dict[str, Any]:
-        if self.block:
-            assert self.released.wait(5), "测试未放行 move 应答"
-        if self.error is not None:
-            raise self.error
-        return self.result
-
-    def release(self) -> None:
-        self.released.set()
-
-
-class _ScriptedBoard:
-    """带 id 应答与板侧推送的串口替身；不模拟位移。"""
-
-    kind = "serial"
-
-    def __init__(
-        self,
-        *,
-        steps_per_m: float = 8000.0,
-        move_error: RobotdError | None = None,
-        block_move_reply: bool = False,
-    ) -> None:
-        self.steps_per_m = float(steps_per_m)
-        self.move_error = move_error
-        self.block_move_reply = block_move_reply
-        self.frames: list[tuple[str, dict[str, Any]]] = []
-        self.closed = False
-        self._handler: Callable[[str, dict[str, Any]], None] | None = None
-        self._pending: _Pending | None = None
-        self._lock = threading.Lock()
-
-    def set_event_handler(self, handler: Callable[[str, dict[str, Any]], None] | None) -> None:
-        self._handler = handler
-
-    def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
-        with self._lock:
-            self.frames.append((op, dict(args or {})))
-        if op == "hello":
-            return {"fw": "scripted-2.0", "proto": 2, "steps_per_m": self.steps_per_m}
-        if op == "move":
-            if self.move_error is not None:
-                raise self.move_error
-            return {"steps": abs(int((args or {}).get("left", 0))), "eta_ms": 200}
-        if op == "velocity":
-            return {}
-        raise AssertionError(f"unexpected request op={op}")
-
-    def begin_request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> _Pending:
-        with self._lock:
-            self.frames.append((op, dict(args or {})))
-        pending = _Pending(
-            result={"steps": abs(int((args or {}).get("left", 0))), "eta_ms": 200},
-            error=self.move_error,
-            block=self.block_move_reply,
-        )
-        with self._lock:
-            self._pending = pending
-        return pending
-
-    def release_move_reply(self) -> None:
-        assert self._pending is not None
-        self._pending.release()
-
-    def notify(self, op: str, args: dict[str, Any] | None = None) -> None:
-        with self._lock:
-            self.frames.append((op, dict(args or {})))
-
-    def push(self, event: str, payload: dict[str, Any]) -> None:
-        assert self._handler is not None
-        self._handler(event, payload)
-
-    def lose_link(self) -> None:
-        self.push("device.lost", {"device": "esp32", "reason": "device_lost"})
-
-    def close(self) -> None:
-        self.closed = True
-
-    def motion_frames(self) -> list[tuple[str, dict[str, Any]]]:
-        with self._lock:
-            return [(op, dict(args)) for op, args in self.frames if op in {"move", "velocity"}]
 
 
 def _ctx(app: App, body: dict[str, Any], *, headers: dict[str, str] | None = None) -> RouteContext:
@@ -141,10 +45,8 @@ def _task_ctx(app: App, task_id: str) -> RouteContext:
     )
 
 
-def make_app(
-    board: _ScriptedBoard | None = None, *, heartbeat_hz: float = 20.0
-) -> tuple[App, _ScriptedBoard]:
-    board = board or _ScriptedBoard()
+def make_app(board: ScriptedBoard | None = None, *, heartbeat_hz: float = 20.0) -> tuple[App, ScriptedBoard]:
+    board = board or ScriptedBoard()
     app = App(
         Config(sim=False, serial_port="/dev/fake-serial", heartbeat_hz=heartbeat_hz),
         clock=FakeClock(),
@@ -254,7 +156,7 @@ def test_stop_mid_motion_stops_heartbeat_and_repeated_stop_is_idempotent():
 
 
 def test_move_without_board_reply_fails_task_without_goal_or_confirmation():
-    board = _ScriptedBoard(move_error=RobotdError(ErrorCode.TIMEOUT, "板侧 move 应答超时"))
+    board = ScriptedBoard(move_error=RobotdError(ErrorCode.TIMEOUT, "板侧 move 应答超时"))
     app, board = make_app(board)
 
     with pytest.raises(RobotdError) as ei:
@@ -275,7 +177,7 @@ def test_move_without_board_reply_fails_task_without_goal_or_confirmation():
 
 
 def test_move_link_failure_maps_to_lost_link_event_and_no_goal():
-    board = _ScriptedBoard(move_error=RobotdError(ErrorCode.LINK, "串口链路丢失"))
+    board = ScriptedBoard(move_error=RobotdError(ErrorCode.LINK, "串口链路丢失"))
     app, board = make_app(board)
 
     with pytest.raises(RobotdError) as ei:
@@ -294,7 +196,7 @@ def test_move_link_failure_maps_to_lost_link_event_and_no_goal():
 
 
 def test_stop_does_not_wait_for_a_blocked_move_reply():
-    board = _ScriptedBoard(block_move_reply=True)
+    board = ScriptedBoard(block_move_reply=True)
     app, board = make_app(board)
     submitted: dict[str, Any] = {}
 

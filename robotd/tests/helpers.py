@@ -220,3 +220,128 @@ class FakeBoard:
     def push(self, event: str, payload: dict[str, Any]) -> None:
         if self.event_handler is not None:
             self.event_handler(event, payload)
+
+
+class PendingReply:
+    """``ScriptedBoard.begin_request()`` 的应答句柄：可立即返回、报错或阻塞等待放行。"""
+
+    def __init__(
+        self,
+        *,
+        result: dict[str, Any] | None = None,
+        error: Exception | None = None,
+        block: bool = False,
+    ) -> None:
+        self.result = result or {}
+        self.error = error
+        self.block = block
+        self.released = threading.Event()
+
+    def wait(self, timeout_ms: int = 500) -> dict[str, Any]:
+        if self.block:
+            assert self.released.wait(5), "测试未放行 move 应答"
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+    def release(self) -> None:
+        self.released.set()
+
+
+class ScriptedBoard:
+    """带 id 应答与板侧推送的串口替身；不模拟位移。
+
+    M0 纵向链（GH-89/GH-90）共用的 fake transport：
+
+    - ``frames`` 记录 host 写出的每一帧（``move`` / ``velocity`` / ``stop``），
+      是「停止后不再落帧」与「失败零帧」的直接证据；
+    - ``push()`` 扮演板侧主动推送（``motion.done`` / ``motion.aborted`` /
+      ``device.lost``），不经过任何 host 侧推测；
+    - ``write_error`` 模拟「字节没写出」的串口写失败：请求在记录帧**之前**抛错，
+      因此 ``motion_frames()`` 保持为空；
+    - ``move_error`` 模拟「已写出但应答失败」（超时/链路），对应一次已写出的
+      ``move`` 尝试，调用方必须如实记账，不得当成运动发生。
+    """
+
+    kind = "serial"
+
+    def __init__(
+        self,
+        *,
+        steps_per_m: float = 8000.0,
+        move_error: Exception | None = None,
+        write_error: Exception | None = None,
+        block_move_reply: bool = False,
+    ) -> None:
+        self.steps_per_m = float(steps_per_m)
+        self.move_error = move_error
+        self.write_error = write_error
+        self.block_move_reply = block_move_reply
+        self.frames: list[tuple[str, dict[str, Any]]] = []
+        self.closed = False
+        self._handler: Callable[[str, dict[str, Any]], None] | None = None
+        self._pending: PendingReply | None = None
+        self._lock = threading.Lock()
+
+    def set_event_handler(self, handler: Callable[[str, dict[str, Any]], None] | None) -> None:
+        self._handler = handler
+
+    def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
+        if self.write_error is not None and op != "hello":
+            raise self.write_error
+        with self._lock:
+            self.frames.append((op, dict(args or {})))
+        if op == "hello":
+            return {"fw": "scripted-2.0", "proto": 2, "steps_per_m": self.steps_per_m}
+        if op == "move":
+            if self.move_error is not None:
+                raise self.move_error
+            return {"steps": abs(int((args or {}).get("left", 0))), "eta_ms": 200}
+        if op == "velocity":
+            return {}
+        raise AssertionError(f"unexpected request op={op}")
+
+    def begin_request(
+        self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500
+    ) -> PendingReply:
+        if self.write_error is not None:
+            # 串口写失败：字节没有离开 host，因此不记录任何帧。
+            raise self.write_error
+        with self._lock:
+            self.frames.append((op, dict(args or {})))
+        pending = PendingReply(
+            result={"steps": abs(int((args or {}).get("left", 0))), "eta_ms": 200},
+            error=self.move_error,
+            block=self.block_move_reply,
+        )
+        with self._lock:
+            self._pending = pending
+        return pending
+
+    def release_move_reply(self) -> None:
+        assert self._pending is not None
+        self._pending.release()
+
+    def notify(self, op: str, args: dict[str, Any] | None = None) -> None:
+        if self.write_error is not None:
+            raise self.write_error
+        with self._lock:
+            self.frames.append((op, dict(args or {})))
+
+    def push(self, event: str, payload: dict[str, Any]) -> None:
+        assert self._handler is not None
+        self._handler(event, payload)
+
+    def lose_link(self) -> None:
+        self.push("device.lost", {"device": "esp32", "reason": "device_lost"})
+
+    def close(self) -> None:
+        self.closed = True
+
+    def motion_frames(self) -> list[tuple[str, dict[str, Any]]]:
+        with self._lock:
+            return [(op, dict(args)) for op, args in self.frames if op in {"move", "velocity"}]
+
+    def op_frames(self, op: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(args) for frame_op, args in self.frames if frame_op == op]
