@@ -378,8 +378,21 @@ def safety_word_chain() -> None:
         check("停车后不再有运动帧", frozen, {"before": before, "after": after})
 
         # 桥内并行旁路：普通 ASR 一条事实都没有时仍必须停车。
+        # 同一 board 已留下上一轮任务的帧，必须确认第二条任务真的重新开始运动，
+        # 否则「停车后帧冻结」可能只是在数上一轮留下的帧。
+        moves_before = len(board.op_frames("move"))
+        heartbeats_before = motion_ops(board).count("velocity")
         task_id2 = submit_move(app)
-        wait_until(lambda: "velocity" in motion_ops(board))
+        check(
+            "第二条路径写出新的 move 帧",
+            len(board.op_frames("move")) == moves_before + 1,
+            board.op_frames("move"),
+        )
+        check(
+            "第二条路径已有新心跳（停车发生在运动中）",
+            wait_until(lambda: motion_ops(board).count("velocity") > heartbeats_before),
+            motion_ops(board),
+        )
         feed(app, ev="safety_word", utterance_id="ear-m0-1", text="停")
         public2 = _h_task_get(task_ctx(app, task_id2))
         dump("桥并行 safety_word 后的任务", {"state": public2["state"], "result": public2["result"]})

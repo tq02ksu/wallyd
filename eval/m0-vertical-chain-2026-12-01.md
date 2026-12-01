@@ -137,6 +137,8 @@ safety.stop_requested: {"cause": "user_voice", "detail": "Safety Word：停", "e
   PASS  Safety Word 触发 user_voice 停止
   PASS  任务 interrupted
   PASS  停车后不再有运动帧
+  PASS  第二条路径写出新的 move 帧
+  PASS  第二条路径已有新心跳（停车发生在运动中）
 桥并行 safety_word 后的任务: {"result": {"evidence": "unknown", "goal_achieved": null, "lifecycle": "interrupted", "reason": "user_voice"}, "state": "cancelled"}
   PASS  桥并行 safety_word 事实同样停车（无 partial/final）
   PASS  第二条停止路径后帧仍冻结
@@ -548,6 +550,71 @@ attempts`；GitHub 同时提示 `Due to capacity constraints, jobs targeting mac
 runners may experience longer queue times`）。本票不修改 Swift，也不修改质量门禁来
 绕过它；重跑该 lane（需要 `actions:write`，本轮 token 返回 403）即可让 `quality`
 变绿，下一次推送也会触发新的运行。
+
+### 复核（第四轮容器，2026-12-01）
+
+同一工作树内容在新容器复跑。环境与第三轮相同：`python3` 3.10.12 + 主仓库
+`robotd/.venv` 的 3.11 `site-packages` + 仅 3.10 需要的 `exceptiongroup` shim；
+`uv run` 仍因只读 uv 缓存和缺少可执行的 CPython 3.11 无法启动，故直接执行等价命令。
+
+```text
+$ python3 eval/m0-vertical-chain/run_m0_chain.py
+RESULT: PASS — 全部判据在 fake transport 上成立（L3）        # 退出码 0
+
+$ (cd robotd && python3 -m pytest tests/integration/test_m0_vertical_chain.py -q)
+..............                                                [100%]
+# 连续 3 次，每次 14 条全部通过
+
+$ npm run contract:check
+OK contract toolchain 校验通过（robotd 4 个生成物 + agentd 生成物 + 双契约语义断言 + agentd 类型派生链 3 项）
+
+$ python3 scripts/ci/check_imports.py --root .
+import contract ok
+
+$ (cd robotd && ruff format --check src tests)
+89 files already formatted
+$ (cd robotd && ruff check src tests)
+All checks passed!
+$ (cd robotd && ruff check --config pyproject.toml ../src ../eval ../firmware)
+All checks passed!
+
+$ (cd robotd && python3 -m pytest)
+# 收集 718 条；10 failed / 34 errors，其余 674 条通过（pytest 9 + 3.10 shim
+# 不打印末行统计，计数由收集数与 short summary 的 44 条反推）
+
+$ (cd <origin/main d6496dc 解包目录>/robotd && python3 -m pytest \
+    tests/contract/test_approval_gate.py tests/integration/test_api_http.py -q)
+10 failed / 34 errors
+# 与本分支同一集合：9 × test_approval_gate.py + 1 × test_api_http.py；
+# 34 个 error 全是 socket.listen → PermissionError
+
+$ npm --prefix agentd run typecheck
+> tsc --noEmit                                                # 退出码 0
+
+$ (cd agentd && node --experimental-strip-types tests/unit/input-boundary.mjs)
+全部通过
+
+$ npm --prefix agentd test
+Error: listen EPERM: operation not permitted 127.0.0.1        # tests/unit/http.mjs
+
+$ bash scripts/ci/check-static.sh
+… task/action contract checks passed
+
+$ npm run docs:check
+OK 文档检查通过（89 篇 Markdown，链接与索引登记一致）
+
+$ git diff --check
+（无输出，退出码 0）
+```
+
+另用 Actions API 直接复核运行 `46615175852`：`static` / `robotd` / `agentd` /
+`integration` 四个 job 的 `conclusion` 均为 `success`；`apple` 的 `conclusion` 为
+`cancelled` 且 `steps` 为空（15 分钟内未分配到 macOS runner），`quality` 仅因该
+lane 失败——与上节引用的 gate 输出（`apple: abandoned`）指同一件事。
+
+结论与第三轮一致：沙箱只缺回环监听与可执行的 CPython 3.11；这两项由 CI 的
+`robotd` / `agentd` lane 覆盖（PR #99 合并树 `cc7dee4` 上均为 success）。
+证据仍是 L3 fake transport：不产生 L4，不关闭 #80/#51。
 
 ## 已知缺口（不在本票修）
 
