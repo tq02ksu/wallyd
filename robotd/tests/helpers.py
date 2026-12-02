@@ -228,10 +228,12 @@ class PendingReply:
     def __init__(
         self,
         *,
+        request_id: int,
         result: dict[str, Any] | None = None,
         error: Exception | None = None,
         block: bool = False,
     ) -> None:
+        self.request_id = request_id
         self.result = result or {}
         self.error = error
         self.block = block
@@ -279,9 +281,27 @@ class ScriptedBoard:
         self.block_move_reply = block_move_reply
         self.frames: list[tuple[str, dict[str, Any]]] = []
         self.closed = False
+        #: 每次请求分配的 id：(op, id)。测试用它把 id 回填进板侧推送，
+        #: 模拟 FW ``poc-2.2`` 起「动作事实带回发起它的命令 id」。
+        self.request_ids: list[tuple[str, int]] = []
+        self._next_id = 0
         self._handler: Callable[[str, dict[str, Any]], None] | None = None
         self._pending: PendingReply | None = None
         self._lock = threading.Lock()
+
+    def _alloc_id(self, op: str) -> int:
+        with self._lock:
+            self._next_id += 1
+            self.request_ids.append((op, self._next_id))
+            return self._next_id
+
+    def last_request_id(self, op: str) -> int:
+        """最近一次 ``op`` 请求的 id；没有就报错（测试不该凭空造 id）。"""
+        with self._lock:
+            for seen_op, request_id in reversed(self.request_ids):
+                if seen_op == op:
+                    return request_id
+        raise AssertionError(f"ScriptedBoard 没有发出过 {op} 请求")
 
     def set_event_handler(self, handler: Callable[[str, dict[str, Any]], None] | None) -> None:
         self._handler = handler
@@ -289,6 +309,7 @@ class ScriptedBoard:
     def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
         if self.write_error is not None and op != "hello":
             raise self.write_error
+        self._alloc_id(op)
         with self._lock:
             self.frames.append((op, dict(args or {})))
         if op == "hello":
@@ -307,9 +328,11 @@ class ScriptedBoard:
         if self.write_error is not None:
             # 串口写失败：字节没有离开 host，因此不记录任何帧。
             raise self.write_error
+        request_id = self._alloc_id(op)
         with self._lock:
             self.frames.append((op, dict(args or {})))
         pending = PendingReply(
+            request_id=request_id,
             result={"steps": abs(int((args or {}).get("left", 0))), "eta_ms": 200},
             error=self.move_error,
             block=self.block_move_reply,

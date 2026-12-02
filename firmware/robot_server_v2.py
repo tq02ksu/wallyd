@@ -3,7 +3,11 @@
 相对 v1（板上原 main.py）的三处关键改动 —— 正是 POC 要验证的点：
   1. **非阻塞运动**：v1 的 move/rotate 用 bitstream 一次发完所有脉冲，期间读不到串口，
      因此既无法中途 stop、也无法实现心跳看门狗。v2 把运动拆成主循环里每 20ms 推进一小片。
-  2. **协议 v2**：换行分隔 JSON，命令带 id、应答回填 id、事件无 id；错误带错误码。
+  2. **协议 v2**：换行分隔 JSON，命令带 id、应答回填 id、错误带错误码。
+     动作类事件（`motion.done` / `motion.aborted`）从 FW `poc-2.2` 起也回填
+     **发起该动作的那条命令的 id**：不这样做，host 只能按「最近一次动作」猜
+     归属，两个动作回合交错时会把 A 的 `motion.done` 记到 B 上（假成功）。
+     这是把一个**已有**的字段延伸到由它派生的事实，不是新协议版本（PROTO 仍为 2）。
   3. **心跳看门狗**：运动中 300ms 收不到 velocity/keepalive 就自主停机（安全兜底）。
 
 脱机 ENA（2026-10-05 起：**ENA 必接**）：
@@ -35,7 +39,7 @@ from machine import Pin
 import neopixel
 
 PROTO = 2
-FW = "poc-2.1"
+FW = "poc-2.2"
 
 DRIVE_MOTORS = True           # 2026-10-05：左驱已接、开始单电机台面测试（右驱未到货）
 # ⚠️ 本批 TB6600 的输入光耦：**只有"高阻（悬空）"才是可靠的"关"**，拉到 3.3V 仍部分导通。
@@ -174,6 +178,17 @@ def event(ev, **kw):
     d.update(kw)
     send(d)
 
+def fact_fields(rid, **kw):
+    """动作事实的字段，带回**发起这条动作的命令 id**（FW poc-2.2 起）。
+
+    只把已经存在的命令 id 回填进由它派生的事实；`rid is None`（无 id 帧发起的
+    动作，如板侧自主动作）时**省略该字段**而不是写 null —— "不知道"和"id 是空"
+    必须能被区分开，否则 host 会把一个空 id 当成可匹配的归属键。
+    """
+    if rid is not None:
+        kw["id"] = rid
+    return kw
+
 def ena_set(engage, why=""):
     """使能（保持力矩）或脱机（省电）。见文件头 ENA_* 常量。"""
     global _ena_state, _release_at, _ena_since
@@ -251,6 +266,9 @@ class Motion:
         self.left_remaining = 0
         self.right_remaining = 0
         self.total = 0
+        #: 发起当前动作的请求 id（FW poc-2.2 起随动作事实回填给 host）。
+        #: 无 id 帧（板侧自主/测试直接调用）为 None，此时事实里不带 id。
+        self.req_id = None
         self.rate = 3000.0        # steps/s
         self.owed = 0.0           # 相位累加器：按时间攒"欠下的步数"，每 tick 最多补 MAX_CHUNK_STEPS 步
         self.chunk = 64           # 每次最多发几步（按 rate 换算成 CHUNK_MS）
@@ -258,10 +276,11 @@ class Motion:
         self.last_hb = time.ticks_ms()
         self.last_progress = time.ticks_ms()
 
-    def start(self, left, right, rate):
+    def start(self, left, right, rate, req_id=None):
         ena_set(True, "motion start")
         time.sleep_ms(ENA_SETTLE_MS)      # 使能 → 等建立 → 再发第一个脉冲
         self.mode = "moving"
+        self.req_id = req_id
         self.dir_l = 1 if left >= 0 else 0
         self.dir_r = 1 if right >= 0 else 0
         self.left_remaining = abs(left)
@@ -277,6 +296,7 @@ class Motion:
 
     def stop(self):
         self.mode = "idle"
+        self.req_id = None
         self.left_remaining = 0
         self.right_remaining = 0
         ena_release_after(ENA_HOLD_MS, "motion stop")   # 停稳后再断保持电流
@@ -296,8 +316,9 @@ class Motion:
             return
 
         if self.hb_age() > HEARTBEAT_TIMEOUT_MS:
+            rid = self.req_id                 # stop() 会清空，先取
             self.stop()
-            event("motion.aborted", reason="watchdog", hb_age_ms=HEARTBEAT_TIMEOUT_MS)
+            event("motion.aborted", **fact_fields(rid, reason="watchdog", hb_age_ms=HEARTBEAT_TIMEOUT_MS))
             if RELEASE_ON_WATCHDOG:
                 ena_set(False, "watchdog")          # 平地：失联即脱机，省电不发热
             return
@@ -329,14 +350,15 @@ class Motion:
 
         if self.left_remaining <= 0 and self.right_remaining <= 0:
             done = self.total
+            rid = self.req_id                 # stop() 会清空，先取
             self.stop()
-            event("motion.done", steps=done)
+            event("motion.done", **fact_fields(rid, steps=done))
             return
 
         if time.ticks_diff(now, self.last_progress) >= PROGRESS_EVERY_MS:
             self.last_progress = now
             progressed = 1.0 - (max(self.left_remaining, self.right_remaining) / self.total)
-            event("motion.progress", p=round(progressed, 3))
+            event("motion.progress", **fact_fields(self.req_id, p=round(progressed, 3)))
 
 motion = Motion()
 pump_state = "off"
@@ -406,7 +428,7 @@ def handle_json(msg):
         if max(abs(left), abs(right)) > 200000:
             return err(mid, "E_RANGE", "steps out of range")
         rate = max(200.0, abs(speed) * STEPS_PER_M)
-        motion.start(left, right, rate)
+        motion.start(left, right, rate, mid)
         return ok(mid, {"steps": max(abs(left), abs(right)),
                         "eta_ms": int(max(abs(left), abs(right)) / motion.rate * 1000)})
 
@@ -415,8 +437,9 @@ def handle_json(msg):
         return ok(mid, {"hb_age_ms": motion.hb_age()})
 
     if op == "stop":                         # 幂等、可抢占、无 id 也执行
+        rid = motion.req_id                  # 被中止的那个动作的 id，不是 stop 自己的
         motion.stop()
-        event("motion.aborted", reason="stop")
+        event("motion.aborted", **fact_fields(rid, reason="stop"))
         return ok(mid, {"stopped": True})
 
     if op == "status":

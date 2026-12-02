@@ -9,6 +9,24 @@
 它**不**创建/终结 RobotTask，也不把串口写成功或 ``motion.done`` 当成物理达成。
 所有写帧都经过 ``MotionStartGate.emit_frame()``；停止撤销 gate 后不会再出现
 ``move``/``velocity`` 帧。
+
+板侧事实的归属（GH-98）
+-----------------------
+
+板侧推送**只按自己声明的请求 id 归属**，绝不按「最近一次动作」推断一次属于谁的
+终点事实。三种结论明确分开记在事实的 ``attribution`` 字段里：
+
+- ``exact``：推送带了 id，且匹配到一个**进行中**的动作回合；
+- ``late``：推送带了 id，匹配到的是一个**已终结**的回合——事实照原样交给 Task
+  Executive，由 ``first_terminal_wins`` 决定是否忽略。**它不会被记到当前在跑的
+  动作上**，这正是 GH-98 的缺陷点；
+- ``inferred``：推送没带 id（FW < ``poc-2.2``），但当时**恰好只有一个**进行中的
+  回合，归属唯一。
+
+其余情况一律**丢弃并记入** ``SerialMotion.attribution``（带 ``consumed=False``）：
+id 对不上任何已知回合（``unknown_id``）、无 id 且没有进行中的回合（``no_target``）、
+无 id 但有多个进行中的回合（``ambiguous``）。宁可少报一条事实，也不产生一条
+归属错误的事实——后者会让任务以 ``completed`` 收尾（假成功）。
 """
 
 from __future__ import annotations
@@ -16,13 +34,20 @@ from __future__ import annotations
 import logging
 import math
 import threading
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 
 from ..core.errors import ErrorCode, RobotdError
 from ..interfaces.ports import BoardPort, MotionStartGatePort
 
 log = logging.getLogger("robotd.device.motion")
+
+#: 保留多少个已终结动作回合的 id，用于把「晚到事实」认回来（不是用于猜测归属）。
+_CLOSED_MOVES_KEPT = 32
+
+#: ``SerialMotion.attribution`` 保留多少条归属结论。
+_ATTRIBUTION_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -34,6 +59,8 @@ class _ActiveMove:
     speed_mps: float | None
     steps: int
     gate: MotionStartGatePort | None
+    #: 发起 ``move`` 帧的串口请求 id；板侧在动作事实里回填它。老固件为 None。
+    request_id: int | None = None
 
 
 class _ImmediateReply:
@@ -68,11 +95,17 @@ class SerialMotion:
         self._emit = emit or (lambda _event, _payload: None)
         self._on_motion_event = on_motion_event or (lambda _event, _payload: None)
         self._lock = threading.Lock()
-        #: task_id → 最近一次 start 的动作回合；终态后保留供晚到板侧事实重放。
+        #: task_id → **仍在进行**的动作回合。终态后从这移出（见 ``_closed``），
+        #: 否则「最近一次动作」会被晚到事实当成归属依据（GH-98）。
         self._moves: dict[str, _ActiveMove] = {}
         #: 仍在进行的动作回合。
         self._active: set[str] = set()
+        #: request_id → 已终结的动作回合（有界 FIFO）。**只用于把晚到事实认回它
+        #: 自己的回合**，绝不作为「不知道归属时」的候选集合。
+        self._closed: OrderedDict[int, _ActiveMove] = OrderedDict()
         self._heartbeats: dict[str, tuple[threading.Event, threading.Thread]] = {}
+        #: 测试/诊断：每条板侧动作事实的归属结论（``consumed`` 为 False 即被丢弃）。
+        self.attribution: list[dict[str, Any]] = []
         #: 测试/诊断：start 调用历史（不代表物理动作）。
         self.started: list[dict[str, Any]] = []
 
@@ -118,6 +151,7 @@ class SerialMotion:
                     "speed_mps": move.speed_mps,
                     "steps": steps,
                     "steps_per_m": steps_per_m,
+                    "request_id": None,
                 }
             )
 
@@ -161,6 +195,10 @@ class SerialMotion:
         if pending is None:
             self._cleanup(task_id)
             return
+        # 请求 id 只有写完帧之后才拿得到：回填而不是构造参数。
+        request_id = getattr(pending, "request_id", None)
+        if request_id is not None:
+            move = self._bind_request_id(move, int(request_id))
         try:
             data = pending.wait(self._board_reply_timeout_ms)
         except RobotdError:
@@ -190,15 +228,18 @@ class SerialMotion:
 
     # ------------------------------------------------------------ 板侧事实
     def handle_board_event(self, event_type: str, payload: Mapping[str, Any] | None) -> bool:
-        """把板侧推送转成契约事实；返回是否消费。"""
-        payload = dict(payload or {})
-        with self._lock:
-            active = [self._moves[task_id] for task_id in self._active]
-            moves = active or list(self._moves.values())
-        if not moves:
-            log.debug("板侧 %s 没有进行中的动作，忽略", event_type)
+        """把板侧推送转成契约事实；返回是否消费。
+
+        归属规则见模块 docstring：**只按板侧回填的请求 id 归属，绝不猜**。无法
+        归属时返回 False 并记入 ``self.attribution``，绝不落到「最近一次动作」上。
+        """
+        if event_type not in {"motion.done", "motion.aborted"}:
+            # 不是动作终态事实（如 motion.progress）：不归属、不留痕，交给调用方。
             return False
-        move = moves[-1]
+        payload = dict(payload or {})
+        move, attribution = self._attribute(event_type, payload)
+        if move is None:
+            return False
 
         if event_type == "motion.done":
             self._stop_heartbeat(move.task_id)
@@ -206,6 +247,7 @@ class SerialMotion:
                 "task_id": move.task_id,
                 "episode_id": move.episode_id,
                 "action": move.action,
+                "attribution": attribution,
                 "evidence": "board_reported",
             }
             reported = _reported_steps(payload.get("steps"))
@@ -223,12 +265,91 @@ class SerialMotion:
                 "episode_id": move.episode_id,
                 "action": move.action,
                 "reason": reason,
+                "attribution": attribution,
                 "evidence": "unknown" if reason == "link_lost" else "board_reported",
             }
             self._emit("motion.aborted", fact)
             self._on_motion_event("motion.aborted", fact)
             return True
         return False
+
+    def _attribute(self, event_type: str, payload: Mapping[str, Any]) -> tuple[_ActiveMove | None, str]:
+        """决定这条板侧事实属于哪个动作回合；无法决定时返回 ``(None, 原因)``。"""
+        claimed = _claimed_request_id(payload)
+        with self._lock:
+            active = [self._moves[task_id] for task_id in self._active if task_id in self._moves]
+            closed = self._closed.get(claimed) if claimed is not None else None
+
+        if claimed is not None:
+            matched = [move for move in active if move.request_id == claimed]
+            if matched:
+                if len(matched) > 1:  # 请求 id 单调不重用；出现即内部错误，取最后一个并留痕
+                    log.error("多个进行中动作声称同一个请求 id=%s：%s", claimed, event_type)
+                return matched[-1], "exact"
+            if closed is not None:
+                # 晚到事实：认回**它自己的**回合（已终结）。是否改写终态由 Task
+                # Executive 的 ``first_terminal_wins`` 决定，适配层不替它判。
+                log.warning(
+                    "板侧 %s 晚到（id=%s，任务 %s 已终结）；按它自己的回合记账，不改写当前动作",
+                    event_type,
+                    claimed,
+                    closed.task_id,
+                )
+                self._note(event_type, claimed, "late", task_id=closed.task_id)
+                return closed, "late"
+            self._note(event_type, claimed, "unknown_id")
+            log.warning("板侧 %s 的 id=%s 对不上任何动作回合，已丢弃", event_type, claimed)
+            return None, "unknown_id"
+
+        if len(active) == 1:
+            move = active[0]
+            self._note(event_type, None, "inferred", task_id=move.task_id)
+            return move, "inferred"
+        if not active:
+            self._note(event_type, None, "no_target")
+            log.debug("板侧 %s 没有进行中的动作，忽略", event_type)
+            return None, "no_target"
+        self._note(event_type, None, "ambiguous")
+        log.warning(
+            "板侧 %s 无 id 且有 %d 个动作在进行，无法归属，已丢弃（不得猜）",
+            event_type,
+            len(active),
+        )
+        return None, "ambiguous"
+
+    def _note(
+        self,
+        event_type: str,
+        request_id: int | None,
+        reason: str,
+        *,
+        task_id: str | None = None,
+    ) -> None:
+        """记录一次归属结论。``consumed`` 为 False 表示事实被丢弃（不是被忽略）。"""
+        with self._lock:
+            self.attribution.append(
+                {
+                    "event": event_type,
+                    "id": request_id,
+                    "attribution": reason,
+                    "task_id": task_id,
+                    "consumed": task_id is not None,
+                }
+            )
+            del self.attribution[:-_ATTRIBUTION_KEPT]
+
+    def _bind_request_id(self, move: _ActiveMove, request_id: int) -> _ActiveMove:
+        """把串口请求 id 绑到动作回合上；回合已被终结/替换时不复活记录。"""
+        bound = replace(move, request_id=request_id)
+        with self._lock:
+            if self._moves.get(move.task_id) is not move:
+                return move
+            self._moves[move.task_id] = bound
+            for item in reversed(self.started):
+                if item["task_id"] == move.task_id and item["episode_id"] == move.episode_id:
+                    item["request_id"] = request_id
+                    break
+        return bound
 
     # ------------------------------------------------------------ 心跳
     def _start_heartbeat(self, move: _ActiveMove) -> None:
@@ -274,6 +395,14 @@ class SerialMotion:
         with self._lock:
             self._active.discard(task_id)
             entry = self._heartbeats.pop(task_id, None)
+            move = self._moves.pop(task_id, None)
+            if move is not None and move.request_id is not None:
+                # 只在**有 id** 时才留档：没有 id 的回合无法被晚到事实认回来，
+                # 留一条无键记录只会变成另一个「按最近动作猜」的入口。
+                self._closed[move.request_id] = move
+                self._closed.move_to_end(move.request_id)
+                while len(self._closed) > _CLOSED_MOVES_KEPT:
+                    self._closed.popitem(last=False)
         if entry is not None:
             entry[0].set()
 
@@ -326,6 +455,18 @@ class SerialMotion:
             self._emit("motion.plan", payload)
         except Exception:  # noqa: BLE001 - 计划摘要失败不应让已写出的动作变成假成功
             log.warning("发送 motion.plan 失败 %s", move.task_id, exc_info=True)
+
+
+def _claimed_request_id(payload: Mapping[str, Any]) -> int | None:
+    """板侧回填的请求 id。
+
+    ``bool`` 必须排除（``True == 1`` 会匹配到 id=1 的动作）；非整数（如 ``2.0``）
+    一律当作「没有 id」，因为它的来源不可信。
+    """
+    raw = payload.get("id")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
 
 
 def _reported_steps(raw: Any) -> int | None:
