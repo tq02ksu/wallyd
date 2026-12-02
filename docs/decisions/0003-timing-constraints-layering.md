@@ -7,13 +7,14 @@ domain: robot
 project: macmini-robot
 adr_status: proposed
 date: 2026-10-18
+status: archived
 sources: []
 generated: { by: assistant:workbuddy, at: 2026-10-18T22:29:10+08:00 }
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: depends-on
     target: /firmware/robot_server_v2.py
   - predicate: related-to

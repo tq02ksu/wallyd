@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: proposed
 date: 2026-10-18
+status: archived
 sources: []
 generated: { by: process:copilot, at: 2026-10-20T18:39:24+08:00 }
 relations:
@@ -15,7 +16,7 @@ relations:
   - predicate: depends-on
     target: /contracts/openapi.yaml
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: depends-on
     target: /firmware/robot_server_v2.py
   - predicate: depends-on

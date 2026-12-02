@@ -276,7 +276,7 @@ accepted → running → completed | failed | cancelled
 
 ## 9. 相关资料
 
-- [分层通信与接口设计](../communication-protocol.md) —— 边界 B1/B2、超时、重试与背压
+- [分层通信与接口设计](../archive/communication-protocol.md) —— 边界 B1/B2、超时、重试与背压
 - [ADR-0003 时间约束分层](../decisions/0003-timing-constraints-layering.md) —— host/板侧频率与停止时限
 - [ADR-0004 串口契约红线](../decisions/0004-serial-contract-redlines.md) —— 不可知状态、stop/estop、单位
 - [ADR-0006 robotd 事件驱动内核](../decisions/0006-robotd-event-driven-core.md) —— 状态单点与订阅语义

@@ -11,7 +11,7 @@ relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: relates-to
     target: /docs/spec/agentd-development-plan.md
 ---
@@ -23,7 +23,7 @@ relations:
 > and one-time authorization are superseded by canonical ADR-0016.
 
 > **这是目标设计，不是功能完成声明。** 本轮只设计，不改运行时代码与机器可读契约。
-> 总体边界沿用 [architecture.md](../architecture.md) §7、§10.6；
+> 总体边界沿用 [architecture.md](../archive/architecture.md) §7、§10.6；
 > 实施顺序与完成标准见 [开发任务清单](agentd-development-plan.md)。
 > 具体路由、事件名和参数在本文中均为候选；实现前必须进入 agentd 自己的契约。
 
@@ -279,7 +279,7 @@ GH-27 让澄清不建 run，但追问只留在 HTTP 响应体里，语音链路�
 
 ### 3.3 审批与语音
 
-正常批准遵循 [architecture.md §10.6](../architecture.md#106-后端大脑codex-harness由-agentd-管理的本地子进程)：
+正常批准遵循 [architecture.md §10.6](../archive/architecture.md#106-后端大脑codex-harness由-agentd-管理的本地子进程)：
 持久化待审批 → 系统播报动作和参数 → 播报结束后打开确认窗口 → 明确匹配的口头确认
 → 短时、一次性、capability 与参数摘要绑定的授权 → robotd 执行前校验。
 

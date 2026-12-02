@@ -213,4 +213,4 @@ GET  /v1/tasks/nope                    → 404
 - [`contracts/openapi.yaml`](../../contracts/openapi.yaml) —— 机器可读事实源
 - [ADR-0006](../decisions/0006-robotd-event-driven-core.md) —— 状态单点与事件归并（proposed）
 - [ADR-0009](../decisions/0009-robotd-python-runtime.md) —— Python 方向与控制隔离待设计项
-- [分层通信与接口设计](../communication-protocol.md) —— B1/B2 边界、超时与背压
+- [分层通信与接口设计](../archive/communication-protocol.md) —— B1/B2 边界、超时与背压

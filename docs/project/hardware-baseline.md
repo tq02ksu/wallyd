@@ -1,3 +1,12 @@
+---
+title: Hardware and Electrical Baseline
+type: project
+status: current
+verified:
+  against: aefad4a6d7c7258e8127dd38c2b9ce6d4237c581
+  at: 2026-12-02
+---
+
 # Hardware and Electrical Baseline
 
 This is the WALLY procurement and wiring baseline inherited from the reference

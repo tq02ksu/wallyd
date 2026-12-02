@@ -21,6 +21,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # `check-docs.mjs` verifies `verified.against` with `git cat-file`, and
+          # that sha is the PR base, not the checked-out head. A shallow clone
+          # would not contain it and every PR would fail the docs gate.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "24"

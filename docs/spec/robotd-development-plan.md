@@ -353,6 +353,6 @@ work/                          # 日志、抓帧、编译物、测量原始数�
 - [ADR-0006](../decisions/0006-robotd-event-driven-core.md) —— 单点状态与事件归并（proposed）。
 - [ADR-0007](../decisions/0007-agentd-robotd-boundary.md) —— agentd/robotd 边界（accepted，运行时公开接口，无对端文件读取例外）。
 - [ADR-0009](../decisions/0009-robotd-python-runtime.md) —— Python 方向与控制隔离待设计项。
-- [分层通信与接口设计](../communication-protocol.md) —— 板侧通信、时序与故障边界。
+- [分层通信与接口设计](../archive/communication-protocol.md) —— 板侧通信、时序与故障边界。
 - [语音改造方案](../voice-architecture.md) —— 流式音频与打断语义。
 - [视觉延迟实测](../../eval/vision-latency.md) —— 现有快慢路径证据，非新实现性能保证。

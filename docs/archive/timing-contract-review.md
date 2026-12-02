@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: assistant:workbuddy, at: 2026-10-18T22:29:10+08:00 }
+status: archived
 relations:
   - predicate: part-of
     target: /README.md

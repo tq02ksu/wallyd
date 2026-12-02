@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: codex/deepseek-v4-pro, at: 2026-10-06T09:20:00+08:00 }
+status: archived
 ---
 
 # 机器人项目 — 决策日志
@@ -16,6 +17,9 @@ generated: { by: codex/deepseek-v4-pro, at: 2026-10-06T09:20:00+08:00 }
 > This directory is retained as the implementation repository's historical
 > decision record through ADR-0011. Canonical ADR-0013～0019 and future decisions
 > are not copied here; code issues and PRs must link to the canonical ADR.
+
+> **frontmatter 的 `status`：** 本目录是本仓的决策记录，canonical 文本在上游，因此各条为
+> `archived`（记录）或 `superseded`（已取代）；每条决策的裁定仍以 `adr_status` 与下表为准。
 
 > 规则与 ADR 骨架见本项目 [AGENTS.md](../../AGENTS.md)「文档与决策」「ADR 骨架」两节。
 > **一条 ADR 只记一个决策**；设计文档写"是什么"，这里写"为什么"。

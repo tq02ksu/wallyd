@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: accepted
 date: 2026-10-18
+status: archived
 sources: []
 generated: { by: assistant:workbuddy, at: 2026-10-18T23:40:00+08:00 }
 relations:
@@ -15,7 +16,7 @@ relations:
   - predicate: depends-on
     target: /docs/decisions/0007-agentd-robotd-boundary.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: relates-to
     target: /src/runtime/robot-runtime.ts
 ---

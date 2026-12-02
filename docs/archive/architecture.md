@@ -8,11 +8,12 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: workbuddy/claude, at: 2026-10-19T08:30:00+08:00 }
+status: archived
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/layers-and-modules.md
+    target: /docs/archive/layers-and-modules.md
   - predicate: depends-on
     target: /contracts/openapi.yaml
   - predicate: about
@@ -27,7 +28,7 @@ relations:
 > `projects/wallyd/design/architecture.md` and canonical ADR-0013～0019. Keep it
 > only as migration evidence.
 
-> **2026-10-21 选型更新**：[ADR-0009](decisions/0009-robotd-python-runtime.md) 已接受：
+> **2026-10-21 选型更新**：[ADR-0009](../decisions/0009-robotd-python-runtime.md) 已接受：
 > **新架构 robotd 改用 Python**，面向感知、定位与 SLAM/导航扩展。旧 TS POC 已于
 > 2026-10-23 整体删除，Python `robotd` 是当前唯一实现。
 > 本文其余 Node/TS 容器图、代码示例及 `worker_threads` 方案保留为迁移前设计，
@@ -37,7 +38,7 @@ relations:
 > **历史一句话**：给 24G Mac mini 装上「脚、眼睛、电池」——`robotd` 管身体、`modeld` 跑模型、`agentd` 管大脑，
 > 三进程用 MCP / HTTP 缝合，本地全离线，可 DIY 复刻。
 > **历史读法**：本文中的「层」「容器」「审批」「robot_move」都只描述 2026-11-26 前的设计；
-> 当前定义见 [Autonomy Runtime 摘要](project/architecture.md) 与 persona 主源，不要从本文推出当前边界。
+> 当前定义见 [Autonomy Runtime 摘要](../project/architecture.md) 与 persona 主源，不要从本文推出当前边界。
 > **时效**：2026-10-19 按 C4 重组，合并原 `architecture` / `software-architecture` / `software-design` 三份 —— 现仅作迁移取证。
 
 > **本页导航**：[§1 目标与约束](#1-目标与硬约束)｜[§2 判据](#2-职责边界判据p1p5)｜[§3 硬件](#3-硬件架构)｜
@@ -56,7 +57,7 @@ relations:
 交互形态参考 WALL-E 式的「听、说、看」：**语音是主要输入/确认方式，语音与视觉构成日常交互；机器人无手臂，
 不依赖触屏或机身按钮完成常规任务与审批**。浏览器页面是开发调试工具，不是日常操作台。
 硬件零专用工具（组装侧只有「插、拧、贴」），软件允许有门槛、由 Agent 引导。
-详见 [产品定位与套件化约束](product-positioning.md)。
+详见 [产品定位与套件化约束](../product-positioning.md)。
 
 ### 1.2 功能目标
 
@@ -73,13 +74,13 @@ relations:
 | **数据全本地** | 所有数据保留在 Mac mini 本地，不上云（`HF_HUB_OFFLINE=1` 等硬保证） |
 | **外设统一 USB** | 插拔即用、macOS 原生驱动，**不依赖任何私有驱动** |
 | **Agent 友好** | 清晰的模块边界、标准接口、可被 AI 增量开发 |
-| **语言分工** | 新架构 `robotd` 以 **Python** 为主；`agentd` / 面板保留 TypeScript，原生能力保留 Swift 桥（[ADR-0009](decisions/0009-robotd-python-runtime.md)） |
+| **语言分工** | 新架构 `robotd` 以 **Python** 为主；`agentd` / 面板保留 TypeScript，原生能力保留 Swift 桥（[ADR-0009](../decisions/0009-robotd-python-runtime.md)） |
 | **配置有 schema** | 每个模块用 **schema 声明自己的配置**；schema 用于校验与调试页展示，不要求用户通过文本框操作 |
 | **物理动作必须审批** | 刷固件、写配置、驱动电机等按策略要求人工确认；正常路径通过语音复述与口头确认，不依赖调试页 |
 
 ### 1.4 成本目标（非硬约束）
 
-除 Mac mini 外整套 BOM **≤ ¥400** 为研发期目标；套件售价另行测算（见 [产品定位](product-positioning.md) §5）。
+除 Mac mini 外整套 BOM **≤ ¥400** 为研发期目标；套件售价另行测算（见 [产品定位](../product-positioning.md) §5）。
 
 ### 1.5 非目标（本期不做）
 
@@ -128,8 +129,8 @@ relations:
 
 ## 3. 硬件架构
 
-> 本节讲「是什么」；**引脚分配的唯一事实源是 [电气系统架构](electrical-architecture.md) §5.2**，
-> 接线与拨码见 [步进驱动接线与供电](stepper-wiring.md)，此处只链不抄。
+> 本节讲「是什么」；**引脚分配的唯一事实源是 [电气系统架构](../electrical-architecture.md) §5.2**，
+> 接线与拨码见 [步进驱动接线与供电](../stepper-wiring.md)，此处只链不抄。
 
 ### 3.1 移动底盘（步进电机 + TB6600）
 
@@ -147,7 +148,7 @@ relations:
   - 深度相机（RealSense / OAK-D）超预算，本期不做，留作扩展。
 - **云台**：两轴（pan/tilt）舵机 MG996R ×2 + 打印支架；由 ESP32 PWM 直驱（复用运动 MCU）。
 - **判定流程**：四层判定（L1 枚举 / L2 驱动 / L3 接口类 0x0E / L4 出帧）的唯一事实源是
-  [摄像头自动检测与配置](spec/camera-detection.md)。**必须看 L3**——只看 L1 会把私有协议摄像头误判为可用。
+  [摄像头自动检测与配置](../spec/camera-detection.md)。**必须看 L3**——只看 L1 会把私有协议摄像头误判为可用。
 
 ### 3.3 自动充电机构
 
@@ -165,7 +166,7 @@ relations:
 - **降压**：DC-DC 出 5V（舵机 / ESP32 / 摄像头）。
 - **续航估算**：3S 5000mAh ≈ 55Wh，按 30–40W 负载约 1–1.5 小时；纯待机更长。
 
-拓扑与电源域的唯一事实源是 [电气系统架构](electrical-architecture.md) 与 [电源架构](power-architecture.md)。
+拓扑与电源域的唯一事实源是 [电气系统架构](../electrical-architecture.md) 与 [电源架构](../power-architecture.md)。
 **待核实**：M4 Mac mini 能否 DC 直供（先例在 M2 Pro 上降压到 12.6V，跳过内置 AC 电源）——若成立可去掉逆变器。
 
 ### 3.5 USB 统一总线与 macOS 适配
@@ -329,7 +330,7 @@ C4Container
 
 **为什么 robotd 改用 Python**：身体侧未来要接入快速感知、定位建图与导航，优先降低算法接入成本；
 重计算可使用原生库或独立工作进程，不要求纯 Python，也不因此合并 MiniCPM。
-具体理由、代价与验收条件见 [ADR-0009](decisions/0009-robotd-python-runtime.md)。
+具体理由、代价与验收条件见 [ADR-0009](../decisions/0009-robotd-python-runtime.md)。
 
 **原 TS 选型理由（迁移前）**：① Codex 的 SDK / app-server 是 TS 友好的接入面；② 面板（React）与后端同语言，
 配置 schema 能从服务直接流到 UI；③ MCP 工具、串口胶水、设备发现用 TS 生态（`serialport`、`zod`、`fastify`、`ws`）足够；
@@ -404,7 +405,7 @@ C4Component
 | --- | --- | --- | --- | --- | --- |
 | **① 请求 / 应答型** | 调用 → 返回 | 「做这件事」 | 否（执行者） | `move(...)` `rotate(...)` | `Motion`、`Gimbal` |
 | **② 感知 / 事件源型** ★ | **订阅 → 持续推流** | 「现在是这样的」 | **是**（它产出的事实） | `subscribe(cb)` / 事件流 | `Perception`、`Audio` 的 VAD 流 |
-| **③ 整流 / 派生型** | 输入流 → 输出流 | 「把多路输入合成为一份事实」 | 是（派生事实） | 订阅上游 + `deriveMode()` | robotd 内核对事件流的归并（[ADR-0006](decisions/0006-robotd-event-driven-core.md)） |
+| **③ 整流 / 派生型** | 输入流 → 输出流 | 「把多路输入合成为一份事实」 | 是（派生事实） | 订阅上游 + `deriveMode()` | robotd 内核对事件流的归并（[ADR-0006](../decisions/0006-robotd-event-driven-core.md)） |
 | **④ 适配型** | 协议 A → 协议 B | 「翻译」 | 否 | — | `MCP Server`、`robot-mcp`、Swift 桥 |
 
 > **② 型的三条接口约束**（必须显式写进契约）：① **有订阅起始帧**（订阅后立刻推一帧当前状态，
@@ -525,7 +526,7 @@ C4 的 L4 通常不画全，只对「最关键的契约」展开。本项目有�
 - 单位在 `hello` 里统一声明（米 / 弧度 / 秒），host 侧负责把语义换算成米——**板子不懂语义**。
 - 命令集（v2 最小集）：`hello`（握手，含 `caps` / `steps_per_m` / `wheelbase_mm` / `calib_source`）、
   `move`、`rotate`（⚠️ 参数是 `steps`）、`velocity`（心跳兼连续控制，≥5Hz）、`stop`（幂等 / 可抢占）、
-  `status`、`calib`（标定下发，[ADR-0002](decisions/0002-closed-loop-layering.md)）、`pump` / `gimbal`（预留）。
+  `status`、`calib`（标定下发，[ADR-0002](../decisions/0002-closed-loop-layering.md)）、`pump` / `gimbal`（预留）。
 - 错误码：`E_BUSY` / `E_RANGE` / `E_STATE` / `E_FW` / `E_HW`（安全类优先级最高：板子先停机再上报）。
 - 详设与已漂点见 [接口契约升级方案](contract-upgrade.md)；帧格式细节见 [分层通信](communication-protocol.md) §3。
 
@@ -657,7 +658,7 @@ created ─► running ─┬─► completed        （正常结束）    │
 - `superseded` 与 `cancelled` 必须区分：`stop` 抢占后原任务记 `cancelled` 是**语义失真**——
   它不是被取消的，是被取代的。上层的重试策略对这两者应该不同。
 - **`stop` vs `estop`（目标语义，非当前实现）**：当前只实现 OpenAPI `robot_stop`（有序软件停止）；
-  `estop` 命令、工具及 `estop: true` 事件字段均待实现，不能把它描述为现有能力（见 [ADR-0004](decisions/0004-serial-contract-redlines.md)）。
+  `estop` 命令、工具及 `estop: true` 事件字段均待实现，不能把它描述为现有能力（见 [ADR-0004](../decisions/0004-serial-contract-redlines.md)）。
   未来物理急停须是独立于 daemon、Worker、串口与软件 `robot_stop` 的硬件断能/禁止驱动路径；具体电路未定且未验证，
   不能以面板软件按钮替代，也不能声称已经具备。
 - `paused` 是**中间态**，不是终态：速度归零、位置保持、任务不终结（GH-48）。
@@ -720,7 +721,7 @@ sequenceDiagram
 #### B. 固件刷写
 
 - **固件目录 firmware-catalog**（本地、可版本化）：每条记录含 `chip`、`board`、`version`、`entry`（bin 路径）、
-  `checksum`、`flashArgs`。固件本体放 `work/firmware/`（不入库，遵守 [AGENTS.md](../AGENTS.md)「大文件 / 二进制不入库」）。
+  `checksum`、`flashArgs`。固件本体放 `work/firmware/`（不入库，遵守 [AGENTS.md](../../AGENTS.md)「大文件 / 二进制不入库」）。
 - 两条烧录路线（二选一，待实测）：
   1. **`esptool-js`（TypeScript）**：与主语言一致、无额外 Python 依赖；但它面向 **Web Serial**，在 Node 里
      需要 Web Serial polyfill 或原生串口适配——**需 PoC 验证**。
@@ -736,7 +737,7 @@ sequenceDiagram
 
 ### 10.2 摄像头自动识别
 
-复用 [摄像头自动检测与配置](spec/camera-detection.md) 的**四层判定模型**，在 TS 侧重实现（判定逻辑不变，工具换语言）：
+复用 [摄像头自动检测与配置](../spec/camera-detection.md) 的**四层判定模型**，在 TS 侧重实现（判定逻辑不变，工具换语言）：
 
 | 层 | 判据 | TS 侧实现 |
 | --- | --- | --- |
@@ -758,7 +759,7 @@ sequenceDiagram
 | **快** | 先用**系统自带 Vision**（人体 / 人脸 / 动物 / 矩形 / 显著性），不够再上 **YOLO / ONNX / CoreML** | **4–20ms / 次** | `Nav` 避障 / 找目标、`agentd` 的即时判断 |
 | **慢** | **miniCPM-V 4.6（4bit）** | **0.84s**（一句话描述 ≈16 token） | `agentd` 的开放式理解 / 问答（「这是什么」） |
 
-> **实测数字的唯一出处是 [视觉延迟实测](../eval/vision-latency.md)**（含脚本与复跑说明），本文不复述全表。
+> **实测数字的唯一出处是 [视觉延迟实测](../../eval/vision-latency.md)**（含脚本与复跑说明），本文不复述全表。
 > 同批数据同台机器上，**快路径比 VLM 快约 100–200×**（≈5ms vs ≈840ms）。
 > **YOLO 什么时候才值得引入**：系统 Vision 给不出你要的类别时（它只有人 / 脸 / 动物 / 矩形 / 显著性）。
 > 在此之前引入 YOLO 只是多背一份权重 + 许可（Ultralytics 是 AGPL-3.0）。
@@ -801,7 +802,7 @@ sequenceDiagram
   装 `zh_CN` 资产（一次性联网，之后全离线）；面板展示资产状态。
 - **本期不做回退**：`SFSpeechRecognizer` / whisper.cpp / `mlx-audio` / Kokoro 等不接入，留作将来需要时再评估。
 - **流式优先**：当前语音已从 request/response 改为**流式管线**（常驻 audio-bridge + VAD + 说话人分段 +
-  分句 TTS 与打断），见 [语音输入输出改造方案](voice-architecture.md)。
+  分句 TTS 与打断），见 [语音输入输出改造方案](../voice-architecture.md)。
 
 ### 10.5 移动控制：VLM 不负责「开车」（导航策略层 `Nav`）
 
@@ -884,9 +885,9 @@ MCP 工具携带 `approvalParams: string[]`（字段存在即需审批，`[]` �
 与当前待审批动作关联。该提示走 robotd 内部的系统播报路径，不调用需审批的 `robot_speak` 工具，避免审批递归。
 该路径在契约里是 `POST /v1/robot/announce`（`robot_announce`，免审批、标 `x-mcp-exclude`，
 只接受结构化审批字段并由 robotd 用固定模板渲染）。复述参数的数字、单位与禁用词由
-[`contracts/announce-lexicon.json`](../contracts/announce-lexicon.json) 唯一定义，robotd 与 agentd
+[`contracts/announce-lexicon.json`](../../contracts/announce-lexicon.json) 唯一定义，robotd 与 agentd
 共读一份；确认窗口内用户说「再说一遍 / 没听清」只重播同一条复述，不推进审批状态、不重置窗口，
-且有次数上限。详见 [GH-19 设计记录](design/GH-19.md) 与 [GH-53 设计记录](design/GH-53.md)。
+且有次数上限。详见 [GH-19 设计记录](../design/GH-19.md) 与 [GH-53 设计记录](../design/GH-53.md)。
 浏览器调试页只观察审批状态与日志，不提供正常批准按钮，也不是审批流程的依赖。
 
 目标执行顺序：
@@ -896,7 +897,7 @@ MCP 工具携带 `approvalParams: string[]`（字段存在即需审批，`[]` �
    用户明确复述确认对象并表达肯定/拒绝才可 settle，窗口外的旧转写、含糊肯定词或机器人 TTS 回声不能确认。
 3. 肯定确认后，agentd 将结果和短时、一次性授权凭据绑定到**同一 capability 与同一组参数**；
    参数摘要只覆盖契约声明的 `approvalParams`，规范化规则由
-   [`contracts/approval-digest.json`](../contracts/approval-digest.json) 定死
+   [`contracts/approval-digest.json`](../../contracts/approval-digest.json) 定死
    （键按码点排序、数字最简形式、缺失按 `null`、未声明字段排除、字符串不做归一化、UTF-8 + SHA-256），
    Python 与 TS 各有一份实现并读同一份规则，不各写一份；
    拒绝、超时、取消、听不清或服务错误均 fail closed，不生成可执行授权。
@@ -908,7 +909,7 @@ MCP 工具携带 `approvalParams: string[]`（字段存在即需审批，`[]` �
 确认窗口内由 `speech.final` settle；`/api/approvals` 只读，正常界面没有批准入口。robotd 侧的
 **拒绝侧**已实现（#18）：
 需审批端点要求 `X-Wally-Approval` 一次性凭据，robotd 验签、绑定参数摘要、校验有效期并持久记录已消费 nonce；
-共享秘密由 agentd 首次启动自动生成（见 [GH-18 设计记录](design/GH-18.md)）。
+共享秘密由 agentd 首次启动自动生成（见 [GH-18 设计记录](../design/GH-18.md)）。
 语音复述（#19）、确认窗口与凭据签发侧（#11）已实现，robotd 的校验侧（#18）也已落地；
 真实硬件上的语音确认仍依赖 V02/V04/V06 的真机链路验证，当前 POC 不能宣称已完成整机验收。
 自动批准仅限显式测试模式，不能作为生产默认值。软件 `robot_stop` 是安全旁路，免审批；
@@ -1001,11 +1002,11 @@ robotd 校验授权（能力 / 参数 / 有效期 / 未使用）→ 执行动作
 
 | 项 | 现状 | 阻塞于 |
 | --- | --- | --- |
-| 编码器读取 + 「应发 vs 实走」上报 | 全库无 `encoder`/`PID`/`odom` | 硬件未接（[ADR-0002](decisions/0002-closed-loop-layering.md) 待落地） |
+| 编码器读取 + 「应发 vs 实走」上报 | 全库无 `encoder`/`PID`/`odom` | 硬件未接（[ADR-0002](../decisions/0002-closed-loop-layering.md) 待落地） |
 | `STEPS_PER_M` / `WHEEL_BASE_MM` 真实标定 | 仍是 `8000.0` / `120.0` 占位值 | 装车实测 |
 | 电机真实动作 | 固件 `DRIVE_MOTORS=True`（左驱台面测过，右驱待验） | 装车 |
 | 限位 / 急停硬件 | 未验 | 硬件 |
-| `estop` 命令 | 命令集无此条 | [ADR-0004](decisions/0004-serial-contract-redlines.md) 落地 |
+| `estop` 命令 | 命令集无此条 | [ADR-0004](../decisions/0004-serial-contract-redlines.md) 落地 |
 
 ---
 
@@ -1013,12 +1014,12 @@ robotd 校验授权（能力 / 参数 / 有效期 / 未使用）→ 执行动作
 
 - [历史层与模块关系](layers-and-modules.md) —— 2026-11-26 前的 L1–L4、B1–B4 与接口面记录
 - [分层通信与接口设计](communication-protocol.md) —— 每个边界传什么、帧格式、心跳看门狗、四类统一契约
-- [历史接口契约重设计提案](archive/interface-redesign.md) —— 非现行口径；当前契约以机器可读 OpenAPI 与 persona 主源为准
+- [历史接口契约重设计提案](interface-redesign.md) —— 非现行口径；当前契约以机器可读 OpenAPI 与 persona 主源为准
 - [接口契约升级方案](contract-upgrade.md) —— 板侧线协议与模型帧的 spec 骨架与门禁设计
-- [语音输入输出改造方案（流式优先）](voice-architecture.md) —— 音频子系统的当前设计
-- [LLM / TTS / ASR 模型选型](model-selection.md) —— 苹果生态优先的模型决策
-- [电气系统架构](electrical-architecture.md) —— 分层 / 功率树 / 电源域 / **I/O 引脚规划（唯一事实源）**
-- [步进驱动接线与供电](stepper-wiring.md) · [电源架构](power-architecture.md) · [硬件选型与采购方案](hardware-selection.md)
-- [摄像头自动检测与配置](spec/camera-detection.md) —— UVC 四层判定的唯一事实源
-- [决策日志（ADR）](decisions/README.md) —— 为什么这么定、代价是什么
+- [语音输入输出改造方案（流式优先）](../voice-architecture.md) —— 音频子系统的当前设计
+- [LLM / TTS / ASR 模型选型](../model-selection.md) —— 苹果生态优先的模型决策
+- [电气系统架构](../electrical-architecture.md) —— 分层 / 功率树 / 电源域 / **I/O 引脚规划（唯一事实源）**
+- [步进驱动接线与供电](../stepper-wiring.md) · [电源架构](../power-architecture.md) · [硬件选型与采购方案](../hardware-selection.md)
+- [摄像头自动检测与配置](../spec/camera-detection.md) —— UVC 四层判定的唯一事实源
+- [决策日志（ADR）](../decisions/README.md) —— 为什么这么定、代价是什么
 - `contracts/openapi.yaml` —— 能力面的单一契约来源

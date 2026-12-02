@@ -1,9 +1,19 @@
+---
+title: Architecture
+type: project
+status: current
+verified:
+  against: aefad4a6d7c7258e8127dd38c2b9ce6d4237c581
+  at: 2026-12-02
+---
+
 # Architecture
 
 This is the one-page executable architecture summary for the `wallyd`
 repository. The complete architecture and canonical ADRs live in
 [`projects/wallyd`](https://github.com/tq02ksu/persona/tree/main/projects/wallyd/design).
-This summary was reconciled against `main` on 2026-11-26 and does not claim the
+This summary was reconciled against `main` at
+`aefad4a6d7c7258e8127dd38c2b9ce6d4237c581` on 2026-12-02 and does not claim the
 staged capabilities are implemented.
 
 Source hierarchy:

@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: codex/deepseek-v4-pro, at: 2026-10-06T01:10:00+08:00 }
+status: archived
 ---
 
 # 机器人 POC — 使用说明

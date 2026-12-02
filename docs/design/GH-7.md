@@ -1,3 +1,10 @@
+---
+title: GH-7：把语音 final 接成一次 run（V04）
+type: design
+project: wallyd
+status: draft
+---
+
 # GH-7：把语音 final 接成一次 run（V04）
 
 状态：实现完成，待评审（真机音频链路未在本环境执行）。对应 issue：`[V04] 把 onUtteranceHeard 接上：语音 final 要能变成一次 run`。

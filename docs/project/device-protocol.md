@@ -1,3 +1,12 @@
+---
+title: Device Protocol
+type: project
+status: current
+verified:
+  against: aefad4a6d7c7258e8127dd38c2b9ce6d4237c581
+  at: 2026-12-02
+---
+
 # Device Protocol
 
 The transport target is USB CDC JSON-Lines. Its semantic boundary is documented

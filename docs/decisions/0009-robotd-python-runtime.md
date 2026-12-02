@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: accepted
 date: 2026-10-21
+status: archived
 sources: []
 generated: { by: process:copilot-agent, at: 2026-10-21T07:38:05+08:00 }
 relations:
@@ -82,7 +83,7 @@ relations:
 - 用相同契约用例验证 Python 版本的状态查询、事件订阅、审批、任务互斥、取消、停止和错误行为，
   与现有实现对照；仿真通过后再做真机回归。
 - 在 HTTP / 面板负载、感知输入过载和慢模型推理期间测控制周期与停止时延，
-  按[架构设计 §10.5](../architecture.md#105-移动控制vlm-不负责开车导航策略层-nav)的预算验收。
+  按[架构设计 §10.5](../archive/architecture.md#105-移动控制vlm-不负责开车导航策略层-nav)的预算验收。
 - 注入模型进程退出、推理超时、感知/位姿过期、控制路径停滞及串口断连；
   断言明确报错或降级，控制失效时停止运动心跳，由板侧看门狗兜底。
 - 验证串口与运动状态只有一个写入者；普通队列有界，停止请求不被普通任务或慢推理阻塞。
@@ -91,8 +92,8 @@ relations:
 
 ## 相关资料
 
-- [架构设计](../architecture.md) §6、§10.3、§10.5 —— 原语言分工与感知/导航边界
-- [分层通信与接口设计](../communication-protocol.md) —— 对外契约与控制时序要求
+- [架构设计](../archive/architecture.md) §6、§10.3、§10.5 —— 原语言分工与感知/导航边界
+- [分层通信与接口设计](../archive/communication-protocol.md) —— 对外契约与控制时序要求
 - [ADR-0001](0001-vision-fast-slow.md) —— 快速检测与慢速语义理解分离
 - [ADR-0006](0006-robotd-event-driven-core.md) —— 事件归并与状态单点持有（proposed）
 - [ADR-0008](0008-robotd-control-worker.md) —— 被取代的 Node Control Worker 方案

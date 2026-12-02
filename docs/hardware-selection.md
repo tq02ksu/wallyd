@@ -8,6 +8,7 @@ domain: robot
 project: macmini-robot
 # 迁移说明：generated.at 取原 updated 日期（2026-09-12），具体时刻未记录
 generated: { by: human:tq02ksu, at: 2026-09-12T00:00:00+08:00 }
+status: draft
 relations:
   - predicate: part-of
     target: /README.md
