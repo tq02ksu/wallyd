@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: accepted
 date: 2026-10-18
+status: archived
 sources: []
 generated: { by: assistant:workbuddy, at: 2026-10-18T23:40:00+08:00 }
 relations:

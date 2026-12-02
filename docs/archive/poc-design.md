@@ -7,13 +7,14 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: codex/deepseek-v4-pro, at: 2026-10-06T01:05:00+08:00 }
+status: archived
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
 ---
 
 # 机器人 POC — 分层通信链路设计与验证

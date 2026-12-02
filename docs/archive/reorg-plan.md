@@ -8,7 +8,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: workbuddy/claude, at: 2026-10-19T08:10:00+08:00 }
-status: draft
+status: archived
 relations:
   - predicate: part-of
     target: /README.md
@@ -18,7 +18,7 @@ relations:
     target: /AGENTS.md
 ---
 > ⚠️ **本文成文于 2026-10-19 之前**：文中提到的 `software-architecture.md` 与 `software-design.md`
-> **已于 2026-10-19 并入 [`architecture.md`](../architecture.md)**（按 C4 重组），两份旧文件已删除。
+> **已于 2026-10-19 并入 [`architecture.md`](architecture.md)**（按 C4 重组），两份旧文件已删除。
 > 本文保留为当时的体检存证，**不要据此去找那两个文件**。
 
 # docs/ 文档整理方案

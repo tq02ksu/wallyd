@@ -17,5 +17,9 @@ node scripts/ci/ci-config.test.mjs
 printf '[static] generated contracts match sources\n'
 npm run contract:check
 
+printf '[static] docs links, index registration, frontmatter and status baseline\n'
+node scripts/ci/check-docs.mjs
+node scripts/ci/check-docs.test.mjs
+
 printf '[static] approval-parameter contract guards\n'
 npm run contract:test --silent

@@ -28,9 +28,9 @@ relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: depends-on
     target: /docs/model-selection.md
   - predicate: depends-on
@@ -53,7 +53,7 @@ relations:
 > 输出是「边生成边分句、边播边说、随时被打断」。
 
 > 与既有文档的分工：[[model-selection|模型选型]] 定「用哪个 ASR/TTS」，本文定「链路怎么流起来」；
-> [[architecture|架构设计]] 的三容器边界与 [[communication-protocol|分层通信与接口设计]] 的
+> [[archive/architecture|架构设计]] 的三容器边界与 [[archive/communication-protocol|分层通信与接口设计]] 的
 > Capability / State / Task / Event 四类契约**不变**，本文只在 Robot Runtime 内部**重划语音相关模块**并扩充事件面。
 
 > 依据：用户 2026-10-13 提供的语音改造参考分析（附件，借鉴 xiaozhi 的音频流水线/会话状态机/能力解耦）
@@ -122,7 +122,7 @@ relations:
 
 ## 3. 目标架构：三层不变，第二层内部重划
 
-### 3.1 分层与职责（对 [[architecture]] §1「职责边界判据」的推论，不新增规则）
+### 3.1 分层与职责（对 [[archive/architecture]] §1「职责边界判据」的推论，不新增规则）
 
 ```text
 ┌─ 第一层 Application ─────────────────────────────────────────────────────┐
@@ -162,7 +162,7 @@ relations:
 | 事件面 | `speech.partial` / `speech.final`（由 `audio.*` 别名映射） | `speech.*` 事件族（含 speaker / tts / interrupted）+ 单调时间戳 | robotd Runtime Core |
 | Agent 接口 | `speech_listen`（流式听，手动停）/ `robot_speak`（整段说） | `speech_listen` + `robot_speak` + `task_cancel`；**语义升级、不新增冗余能力** | 第一层 |
 
-> **进程边界纪律（沿用 [[architecture]] §6.5）**：不因为本文新增一个顶层 daemon。
+> **进程边界纪律（沿用 [[archive/architecture]] §6.5）**：不因为本文新增一个顶层 daemon。
 > `audio-bridge` 是 robotd 持有的**常驻原生桥**（类比 `serial-bridge.py`：只有原生才能做，所以独立进程、
 > 由 robotd spawn、崩溃自动重启）；语音模型推理放进 `modeld`（它本来就是模型 daemon），
 > 若实测发现 onnxruntime 与 MLX 共存不稳，再考虑拆出独立 `speechd`（列为待确认项，见 §12）。
@@ -249,7 +249,7 @@ speech.tts_started / speech.tts_chunk / speech.tts_finished 事件
 
 ## 6. 事件与接口契约（在现有四类契约上扩充）
 
-契约仍是 Capability / State / Task / Event 四类（[[communication-protocol]] §6），只**新增语音事件族**。
+契约仍是 Capability / State / Task / Event 四类（[[archive/communication-protocol]] §6），只**新增语音事件族**。
 
 **现有信封（已落地；当前实现见 `robotd/src/robotd/core/types.py`，最初取自已删除的 TS POC
 `src/transport/http-server.ts`）**——本方案**沿用**它，不另造：
@@ -267,7 +267,7 @@ speech.tts_started / speech.tts_chunk / speech.tts_finished 事件
 > （HTTP/WS 收口），对外能力与事件由 `contracts/openapi.yaml` 定义并生成 MCP 工具面与 TS 类型。
 > 本方案新增的 **Capability（`speech.*`）与事件族必须先改 `contracts/openapi.yaml`**
 > （含 `x-requires-approval` 等扩展字段），再改 runtime 与面板——**不允许任何一方各自定义**，
-> 否则就回到契约漂移（[[communication-protocol]] R7）。现有对应项：`/v1/speech/listen`
+> 否则就回到契约漂移（[[archive/communication-protocol]] R7）。现有对应项：`/v1/speech/listen`
 > （流式听，结果经 `/v1/events` 推）与 `/v1/robot/speak`（TTS，受理为可取消任务）。
 
 **要在这个信封上补的字段**（流式 + 多人所需）：
@@ -377,7 +377,7 @@ speech.tts_started / speech.tts_chunk / speech.tts_finished 事件
   - 快速路由不得猜测缺失参数或绕过工具审批；Agent 只消费事件、调用能力；
   - 摄像头人物跟踪 `track_id`，与 `speaker_id` 做阶段 A 关联（可选阶段 B）。
 
-> 与既有里程碑的关系：本方案落在 [[architecture]] §12 的 **S5（音频）** 之前/并行，
+> 与既有里程碑的关系：本方案落在 [[archive/architecture]] §12 的 **S5（音频）** 之前/并行，
 > 是 S5 的**升级版**（把「接系统 ASR/TTS 桥」扩成「流式语音 Runtime」）。
 
 ## 11. 验收指标（含「是否真流式」的判据）
@@ -678,11 +678,11 @@ WebRTC 官方集成文档的表述与此一致：
 - `audio.stream` 能力描述里写「停止＝面板 STOP / `audio.stop`」，但**没有** `audio.stop` 这个能力；实际取消路径是 STOP 或 `DELETE /v1/tasks/{id}`。
 - MCP 工具面从「全部能力」收敛到 8 个契约操作，`vision.*` / `camera.*` / `system.capabilities` 不再进 Agent 面（是否有意？方案 §6 原假设能力面仍全量）。
 - 归档中的 [`poc-design.md`](archive/poc-design.md) 接口示例仍写着 `/api/*` 旧路径（现已收敛到 `/v1/*`），不作为当前契约。
-- `docs/architecture.md`、`docs/communication-protocol.md` 尚未描述 runtime/transport 拆分与契约驱动（只在 poc-readme 提了一句）。
+- `docs/archive/architecture.md`、`docs/archive/communication-protocol.md` 尚未描述 runtime/transport 拆分与契约驱动（只在 poc-readme 提了一句）。
 
 ## 相关页面
 
-- [[architecture|架构设计（C4）]] · [[communication-protocol|分层通信与接口设计]]
-- [[model-selection|LLM / TTS / ASR 模型选型]] · [[architecture|架构设计]]（§1 职责边界判据）
+- [[archive/architecture|架构设计（C4）]] · [[archive/communication-protocol|分层通信与接口设计]]
+- [[model-selection|LLM / TTS / ASR 模型选型]] · [[archive/architecture|架构设计]]（§1 职责边界判据）
 - [[archive/poc-design|机器人 POC — 分层通信链路设计与验证]] · [[archive/poc-readme|机器人 POC — 使用说明]]
 - [[spec/camera-detection|摄像头自动检测与配置]] · [[eval/vision-latency|视觉延迟实测]] · [[risk-assessment|风险清单]]

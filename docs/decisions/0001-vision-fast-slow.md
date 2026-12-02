@@ -7,13 +7,14 @@ domain: robot
 project: macmini-robot
 adr_status: accepted
 date: 2026-10-06
+status: archived
 sources: []
 generated: { by: codex/deepseek-v4-pro, at: 2026-10-06T09:20:00+08:00 }
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: depends-on
     target: /eval/vision-latency.md
 ---

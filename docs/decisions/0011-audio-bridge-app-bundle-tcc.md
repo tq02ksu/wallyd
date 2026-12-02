@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: accepted
 date: 2026-10-24
+status: archived
 sources:
   - https://developer.apple.com/documentation/bundleresources/information-property-list/nsspeechrecognitionusagedescription
   - https://developer.apple.com/documentation/bundleresources/information-property-list/nsmicrophoneusagedescription

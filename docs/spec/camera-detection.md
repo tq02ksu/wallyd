@@ -14,7 +14,7 @@ relations:
   - predicate: depends-on
     target: /docs/hardware-selection.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
 ---
 
 # 摄像头自动检测与配置（macOS / UVC 判定）

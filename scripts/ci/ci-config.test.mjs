@@ -253,6 +253,17 @@ check(
   JSON.stringify(jobs.quality?.steps ?? []),
 );
 
+// The docs gate verifies `verified.against` with `git cat-file`, and that sha is
+// the PR base rather than the checked-out head. `actions/checkout` defaults to
+// `fetch-depth: 1`, which would not contain the base commit and would fail every
+// PR, so the static lane must fetch the full history.
+const staticCheckout = (jobs.static?.steps ?? []).find((step) => step.uses === 'actions/checkout@v4');
+check(
+  'the static lane fetches full history for the docs verification baseline',
+  staticCheckout?.with?.['fetch-depth'] === 0,
+  JSON.stringify(staticCheckout ?? null),
+);
+
 const allGreen = Object.fromEntries(LANES.map((lane) => [lane, 'success']));
 check('lane results: all success passes', verifyLaneResults(allGreen).length === 0, JSON.stringify(verifyLaneResults(allGreen)));
 for (const lane of LANES) {

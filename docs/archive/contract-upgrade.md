@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: assistant:workbuddy, at: 2026-10-18T23:05:00+08:00 }
+status: archived
 relations:
   - predicate: part-of
     target: /README.md
@@ -15,7 +16,7 @@ relations:
   - predicate: depends-on
     target: /docs/decisions/0005-contract-upgrade-v2.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
 ---
 
 # 接口契约升级方案

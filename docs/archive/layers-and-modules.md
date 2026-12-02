@@ -7,13 +7,14 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: process:copilot, at: 2026-10-20T17:46:27+08:00 }
+status: archived
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: depends-on
     target: /docs/decisions/0003-timing-constraints-layering.md
   - predicate: depends-on

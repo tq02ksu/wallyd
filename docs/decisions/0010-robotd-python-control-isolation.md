@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 adr_status: proposed
 date: 2026-10-23
+status: superseded
 sources: []
 generated: { by: process:workbuddy-agent, at: 2026-10-23T07:52:00+08:00 }
 relations:
@@ -213,6 +214,6 @@ SIGTERM
 - [ADR-0008](0008-robotd-control-worker.md) —— 被取代的 Node 方案；其要求（快慢分离、单写者、背压、停止优先）继续有效
 - [ADR-0003](0003-timing-constraints-layering.md) —— 时间约束分层与停止时限
 - [ADR-0006](0006-robotd-event-driven-core.md) —— 事件循环内核与状态单点
-- [分层通信与接口设计](../communication-protocol.md) §1、§3.3、§7 —— B2 边界、心跳与超时
+- [分层通信与接口设计](../archive/communication-protocol.md) §1、§3.3、§7 —— B2 边界、心跳与超时
 - [robotd Python 模块开发计划](../spec/robotd-development-plan.md) R02 / R07 / R08 / R19
 - [迁移差异矩阵](../spec/robotd-migration-matrix.md) §4.3 —— 停止爆炸半径的实测证据

@@ -1,3 +1,10 @@
+---
+title: GH-8：快速路由规则表的长大方式
+type: design
+project: wallyd
+status: draft
+---
+
 # GH-8：快速路由规则表的长大方式
 
 状态：已实现（`agentd/src/agentd/router.ts` + 单测 + 契约漂移断言）。对应 issue #8。
@@ -97,7 +104,7 @@ issue 明确不发明新 API。两条规则用不同 `id` 留痕，将来若出�
 issue 表格写「`跟着我走` / `跟紧点` / `过来` → matched follow_me / come_here」。
 规则识别确实一致，但本实现返回 **`clarify`**，因为规格 §3.1 写的是
 「『跟我走』只有目标可靠绑定且能力已发布时才映射 `robot_follow`，否则澄清」，
-`docs/architecture.md` 也要求 agentd 把「我」绑定到目标 track。
+`docs/archive/architecture.md` 也要求 agentd 把「我」绑定到目标 track。
 
 快速路由手里没有 track 证据；填一个 `target: '我'` 只是把猜测推进能力层。因此：
 

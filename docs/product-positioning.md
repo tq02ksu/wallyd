@@ -7,6 +7,7 @@ domain: robot
 project: macmini-robot
 sources: []
 generated: { by: human:tq02ksu, at: 2026-09-13T00:00:00+08:00 }
+status: draft
 relations:
   - predicate: part-of
     target: /README.md

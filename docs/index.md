@@ -10,17 +10,23 @@
 >
 > **完整架构与 ADR 不在此仓库复制。** 主源是
 > [`tq02ksu/persona/projects/wallyd`](https://github.com/tq02ksu/persona/tree/main/projects/wallyd)。
-> 本仓库的 `architecture.md`、`layers-and-modules.md` 与 `communication-protocol.md` 是
-> 2026-11-26 前的历史设计，只用于迁移取证。
+> 本仓库 `archive/` 下的 `architecture.md`、`layers-and-modules.md` 与
+> `communication-protocol.md` 是 2026-11-26 前的历史设计，只用于迁移取证。
 
 ## 状态标记
 
-| 标记 | 含义 |
+每篇文档的 frontmatter 都带一个可被 `scripts/ci/check-docs.mjs` 读取的 `status`。
+本页（`index.md`）是唯一没有 frontmatter 的文档。
+
+| `status` | 含义 |
 | --- | --- |
-| 当前口径 | 与现有代码/契约一致，改动需走 ADR |
-| 计划 / 草案 | 目标方案，尚未全部落地；不要当成现状 |
-| 有时效 | 一次性核实或实测，结论绑定当时的时间点 |
-| 归档 | 历史记录，不代表当前运行方式 |
+| `current` | 当前口径，与现有代码/契约一致，改动需走 ADR；必须带 `verified.against`（可复现的 commit sha）与 `verified.at` |
+| `draft` | 计划 / 草案 / 设计记录，目标方案尚未全部落地；不要当成现状 |
+| `mirrored` | 跨仓拷贝（本仓尚未使用） |
+| `archived` | 历史记录，不代表当前运行方式；`docs/` 根目录不允许出现 |
+| `superseded` | 已被后续决策或文档取代 |
+
+一次性核实或实测的「有时效」属性写在文档正文里，不占用 `status` 词表。
 
 ## 1. 先看这些（当前口径）
 
@@ -35,9 +41,6 @@
 
 > 这里描述目标设计与理由；是否已经实现，以 §1 的「当前实现状态」为准。
 
-- [历史架构设计（C4）](architecture.md) - 2026-11 前的旧设计；不代表当前架构
-- [历史层与模块关系](layers-and-modules.md) - 旧 L1–L4 与全量 MCP/HTTP 口径
-- [历史分层通信与接口设计](communication-protocol.md) - 旧 robotd 全量 HTTP/MCP 能力面
 - [语音输入输出改造方案（流式优先）](voice-architecture.md) - 语音流式管线；robotd 独占实时音频与并行 Safety Word，agentd 只接收复杂文本上下文
 - [GH-4 语音桥双管道设计](design/GH-4.md) - 拾音（采集→VAD→ASR）与出话（分句→合成→有界队列→渲染）拆分及可替换 engine 边界
 - [GH-5 播报期 VAD 门控](design/GH-5.md) - 桥只报事实、AudioRuntime 单点判 barge-in，产出 `speech.gate`
@@ -76,12 +79,7 @@
 - [GH-8 快速路由规则表的长大方式](design/GH-8.md) - 否定按作用域判断、结构化参数槽、三条规则与能力漂移断言
 - [GH-10 Harness 执行器](design/GH-10.md) - 一会话一 thread、显式 CODEX_HOME、原始事件只落 jsonl、取消走 abort
 
-## 5. 契约专题（有时效）
-
-- [接口契约升级方案（历史）](contract-upgrade.md) - 独立 wire/model 契约仍可复用；全量工具面假设已过时
-- [时间约束与接口契约 — 现状核实](timing-contract-review.md) - 2026-10-18 的三态核实（已实现 / 已定稿未实现 / 真空白）
-
-## 6. 架构决策（ADR）
+## 5. 架构决策（ADR）
 
 - [决策日志与待回填清单](decisions/README.md) - 每条决策的动机、代价与验证方式
 
@@ -102,7 +100,7 @@
 | [ADR-0010](decisions/0010-robotd-python-control-isolation.md) | 独立控制进程候选；不采纳 | superseded by canonical ADR-0013 |
 | [ADR-0011](decisions/0011-audio-bridge-app-bundle-tcc.md) | 音频桥做成 .app bundle 并由 open 拉起 | accepted |
 
-## 7. 设计记录（按 issue）
+## 6. 设计记录（按 issue）
 
 - [GH-4 语音桥双管道设计](design/GH-4.md) - 拾音（采集→VAD→ASR）与出话（分句→合成→有界队列→渲染）拆分及可替换 engine 边界
 - [GH-17 事件归并的「先算后发」设计](design/GH-17.md) - 归并工作副本、失败丢弃、`state.rejected` 与订阅 backlog 语义修正
@@ -122,7 +120,7 @@
 - [GH-36 macOS CI 门禁分档](design/macos-ci.md) - `apple` lane 的编译/纯逻辑测试/AEC3 fail-closed 口径，以及哪些真机判据永远留给人
 - [GH-14 语音回归基线](design/GH-14.md) - 夹具 + 一条命令量出 §11 的 6 项门槛；离线/真机两档、逐项 measured/SKIP、绝对值与 20% 相对退步取严
 
-## 8. 实测与评测（有时效）
+## 7. 实测与评测（有时效）
 
 - [视觉延迟实测（2026-10-06）](../eval/vision-latency.md) - VLM 0.84s/帧 vs 系统检测器 4–20ms
 - [视觉评测脚本使用说明](../eval/README.md) - 上面那份实测怎么复跑
@@ -131,9 +129,14 @@
 - [本地大脑全链路验证（2026-10-25）](../eval/brain-qwen3-toolcalling-2026-10-25.md) - Codex→moon-bridge→mlx_lm→Qwen3-4B 端到端与工具调用通过率
 - [Codex app-server 接入取证（A01）](../eval/codex-harness-probe.md) - SDK 分发、进程边界与 `CODEX_HOME` 隔离的实证
 
-## 9. 历史归档（不代表现状）
+## 8. 历史归档（不代表现状）
 
-- [历史文档归档说明](archive/README.md) - 归档范围与「以现行文档为准」的声明
+- [历史文档归档说明](archive/README.md) - 归档范围，以及当前口径指向 `project/` 与 persona 主源
+- [历史架构设计（C4）](archive/architecture.md) - 2026-11 前的旧设计；不代表当前架构
+- [历史层与模块关系](archive/layers-and-modules.md) - 旧 L1–L4 与全量 MCP/HTTP 口径
+- [历史分层通信与接口设计](archive/communication-protocol.md) - 旧 robotd 全量 HTTP/MCP 能力面
+- [接口契约升级方案（历史）](archive/contract-upgrade.md) - 独立 wire/model 契约仍可复用；全量工具面假设已过时
+- [时间约束与接口契约 — 现状核实](archive/timing-contract-review.md) - 2026-10-18 的三态核实（已实现 / 已定稿未实现 / 真空白）
 - [POC 使用说明](archive/poc-readme.md) - 已删除的 POC 的启动与排错记录
 - [POC 分层通信链路设计与验证](archive/poc-design.md) - POC 的设计决策与实测
 - [接口契约重设计](archive/interface-redesign.md) - 早期提案；面板审批已被语音确认取代

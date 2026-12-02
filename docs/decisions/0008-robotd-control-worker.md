@@ -7,15 +7,16 @@ domain: robot
 project: macmini-robot
 adr_status: superseded by ADR-0009
 date: 2026-10-20
+status: superseded
 sources: []
 generated: { by: process:copilot-agent, at: 2026-10-20T13:05:00+08:00 }
 relations:
   - predicate: part-of
     target: /README.md
   - predicate: depends-on
-    target: /docs/architecture.md
+    target: /docs/archive/architecture.md
   - predicate: depends-on
-    target: /docs/communication-protocol.md
+    target: /docs/archive/communication-protocol.md
   - predicate: depends-on
     target: /docs/decisions/0006-robotd-event-driven-core.md
 ---
