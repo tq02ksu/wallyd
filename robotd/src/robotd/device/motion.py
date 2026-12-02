@@ -13,20 +13,19 @@
 板侧事实的归属（GH-98）
 -----------------------
 
-板侧推送**只按自己声明的请求 id 归属**，绝不按「最近一次动作」推断一次属于谁的
-终点事实。三种结论明确分开记在事实的 ``attribution`` 字段里：
+线协议 v3 起，动作事实**必须**回带发起它的那条命令的 ``id``。归属只按这个 id：
 
-- ``exact``：推送带了 id，且匹配到一个**进行中**的动作回合；
-- ``late``：推送带了 id，匹配到的是一个**已终结**的回合——事实照原样交给 Task
-  Executive，由 ``first_terminal_wins`` 决定是否忽略。**它不会被记到当前在跑的
-  动作上**，这正是 GH-98 的缺陷点；
-- ``inferred``：推送没带 id（FW < ``poc-2.2``），但当时**恰好只有一个**进行中的
-  回合，归属唯一。
+- ``exact``：id 匹配到一个**进行中**的动作回合；
+- ``late``：id 匹配到一个**已终结**的回合——事实照原样交给 Task Executive，由
+  ``first_terminal_wins`` 决定是否忽略。**它不会被记到当前在跑的动作上**，这正是
+  GH-98 的缺陷点。
 
 其余情况一律**丢弃并记入** ``SerialMotion.attribution``（带 ``consumed=False``）：
-id 对不上任何已知回合（``unknown_id``）、无 id 且没有进行中的回合（``no_target``）、
-无 id 但有多个进行中的回合（``ambiguous``）。宁可少报一条事实，也不产生一条
-归属错误的事实——后者会让任务以 ``completed`` 收尾（假成功）。
+没有 id（``unlabelled``，v3 起即违约）、id 对不上任何已知回合（``unknown_id``）。
+**没有「按最近一次动作推断」这条退路**：板子、固件、robotd 同仓、人工刷写，不存在
+新旧混跑，所以一条没有 id 的事实只可能来自人为在串口终端敲的命令，或来自刷漏的固件。
+宁可少报一条事实，也不产生一条归属错误的事实——后者会让任务以 ``completed`` 收尾
+（假成功）。
 """
 
 from __future__ import annotations
@@ -276,46 +275,36 @@ class SerialMotion:
     def _attribute(self, event_type: str, payload: Mapping[str, Any]) -> tuple[_ActiveMove | None, str]:
         """决定这条板侧事实属于哪个动作回合；无法决定时返回 ``(None, 原因)``。"""
         claimed = _claimed_request_id(payload)
+        if claimed is None:
+            # v3 起动作事实必须带 id。没有 id 只可能来自串口终端手工敲的命令，
+            # 或来自刷漏的固件——两种都不属于本进程发出的任何回合。
+            self._note(event_type, None, "unlabelled")
+            log.warning("板侧 %s 没有请求 id（线协议 v3 起必须带），已丢弃", event_type)
+            return None, "unlabelled"
+
         with self._lock:
             active = [self._moves[task_id] for task_id in self._active if task_id in self._moves]
-            closed = self._closed.get(claimed) if claimed is not None else None
+            closed = self._closed.get(claimed)
 
-        if claimed is not None:
-            matched = [move for move in active if move.request_id == claimed]
-            if matched:
-                if len(matched) > 1:  # 请求 id 单调不重用；出现即内部错误，取最后一个并留痕
-                    log.error("多个进行中动作声称同一个请求 id=%s：%s", claimed, event_type)
-                return matched[-1], "exact"
-            if closed is not None:
-                # 晚到事实：认回**它自己的**回合（已终结）。是否改写终态由 Task
-                # Executive 的 ``first_terminal_wins`` 决定，适配层不替它判。
-                log.warning(
-                    "板侧 %s 晚到（id=%s，任务 %s 已终结）；按它自己的回合记账，不改写当前动作",
-                    event_type,
-                    claimed,
-                    closed.task_id,
-                )
-                self._note(event_type, claimed, "late", task_id=closed.task_id)
-                return closed, "late"
-            self._note(event_type, claimed, "unknown_id")
-            log.warning("板侧 %s 的 id=%s 对不上任何动作回合，已丢弃", event_type, claimed)
-            return None, "unknown_id"
-
-        if len(active) == 1:
-            move = active[0]
-            self._note(event_type, None, "inferred", task_id=move.task_id)
-            return move, "inferred"
-        if not active:
-            self._note(event_type, None, "no_target")
-            log.debug("板侧 %s 没有进行中的动作，忽略", event_type)
-            return None, "no_target"
-        self._note(event_type, None, "ambiguous")
-        log.warning(
-            "板侧 %s 无 id 且有 %d 个动作在进行，无法归属，已丢弃（不得猜）",
-            event_type,
-            len(active),
-        )
-        return None, "ambiguous"
+        matched = [move for move in active if move.request_id == claimed]
+        if matched:
+            if len(matched) > 1:  # 请求 id 单调不重用；出现即内部错误，取最后一个并留痕
+                log.error("多个进行中动作声称同一个请求 id=%s：%s", claimed, event_type)
+            return matched[-1], "exact"
+        if closed is not None:
+            # 晚到事实：认回**它自己的**回合（已终结）。是否改写终态由 Task
+            # Executive 的 ``first_terminal_wins`` 决定，适配层不替它判。
+            log.warning(
+                "板侧 %s 晚到（id=%s，任务 %s 已终结）；按它自己的回合记账，不改写当前动作",
+                event_type,
+                claimed,
+                closed.task_id,
+            )
+            self._note(event_type, claimed, "late", task_id=closed.task_id)
+            return closed, "late"
+        self._note(event_type, claimed, "unknown_id")
+        log.warning("板侧 %s 的 id=%s 对不上任何动作回合，已丢弃", event_type, claimed)
+        return None, "unknown_id"
 
     def _note(
         self,

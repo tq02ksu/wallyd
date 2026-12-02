@@ -8,9 +8,12 @@
     B 启动 → ``_active`` 里还有 A，``moves[-1]`` 是 B
     A 的 ``motion.done`` 晚到 → 被记到 B 上 → B 以 ``completed`` 收尾（**假成功**）
 
-修复后的规则：板侧推送**只按自己声明的请求 id 归属**，绝不按「最近一次动作」猜。
-本文件逐条锁住这个规则，包括「无法归属时必须丢弃」这一条——它的价值在于
-**少记**一条事实，而不是记错一条事实。
+修复后的规则（线协议 v3）：动作事实**必须**回带发起它的命令 id，host **只按 id
+归属**，绝不按「最近一次动作」猜。本文件逐条锁住这个规则，包括「无法归属时必须
+丢弃」这一条——它的价值在于**少记**一条事实，而不是记错一条事实。
+
+板子/固件/robotd 同仓、人工停机刷写，不存在新旧混跑，所以这里没有「兼容老固件」
+的分支：没有 id 就是违约，直接丢弃。
 
 全部断言都是 L2：不驱动电机、不打开串口、不碰真板。
 """
@@ -101,20 +104,23 @@ def test_abort_of_abandoned_round_does_not_interrupt_the_running_one():
 
 
 # ---------------------------------------------------------------- 不猜
-def test_unlabelled_fact_with_two_running_rounds_is_dropped_not_guessed():
-    """没有 id 且两个回合都在跑 → 丢弃。修复前这里会稳定地记到最后一个上。"""
+def test_unlabelled_fact_is_always_dropped_even_with_one_running_round():
+    """没有 id 就是违约：哪怕只有一个回合在跑，也不许推断归属。
+
+    修复前这里会稳定地记到「最近一次动作」上；v3 起这条退路整体删除——板子与 host
+    同仓同刷，缺 id 只可能是刷漏或人为在串口终端敲的命令，两种都不属于本进程的回合。
+    """
     board = ScriptedBoard()
     motion, facts = make_motion(board)
     try:
         motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
-        motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
 
         assert motion.handle_board_event("motion.done", {"steps": 2400}) is False
         assert facts == []
         assert motion.attribution[-1] == {
             "event": "motion.done",
             "id": None,
-            "attribution": "ambiguous",
+            "attribution": "unlabelled",
             "task_id": None,
             "consumed": False,
         }
@@ -122,8 +128,8 @@ def test_unlabelled_fact_with_two_running_rounds_is_dropped_not_guessed():
         motion.close()
 
 
-def test_unlabelled_fact_after_terminal_is_dropped_instead_of_replayed():
-    """没有 id 且没有进行中的回合 → 丢弃，不再回捞 ``_moves`` 的历史记录。"""
+def test_unlabelled_fact_after_terminal_is_also_dropped():
+    """没有 id 且没有进行中的回合 → 同样丢弃，不回捞 ``_moves`` 的历史记录。"""
     board = ScriptedBoard()
     motion, facts = make_motion(board)
     try:
@@ -132,7 +138,7 @@ def test_unlabelled_fact_after_terminal_is_dropped_instead_of_replayed():
 
         assert motion.handle_board_event("motion.done", {"steps": 2400}) is False
         assert facts == []
-        assert motion.attribution[-1]["attribution"] == "no_target"
+        assert motion.attribution[-1]["attribution"] == "unlabelled"
     finally:
         motion.close()
 
@@ -157,25 +163,10 @@ def test_bool_and_float_ids_are_not_treated_as_request_ids():
     motion, facts = make_motion(board)
     try:
         motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
-        motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
 
         assert motion.handle_board_event("motion.done", {"id": True, "steps": 2400}) is False
         assert motion.handle_board_event("motion.done", {"id": 2.0, "steps": 2400}) is False
         assert facts == []
-    finally:
-        motion.close()
-
-
-# ---------------------------------------------------------------- 老固件兼容
-def test_unlabelled_fact_with_exactly_one_running_round_is_attributed_as_inferred():
-    """FW < ``poc-2.2`` 不带 id，但此刻只有一个动作在跑 → 归属唯一，可用但要标 inferred。"""
-    board = ScriptedBoard()
-    motion, facts = make_motion(board)
-    try:
-        motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
-
-        assert motion.handle_board_event("motion.done", {"steps": 2400}) is True
-        assert [(fact["task_id"], fact["attribution"]) for fact in facts] == [("A", "inferred")]
     finally:
         motion.close()
 

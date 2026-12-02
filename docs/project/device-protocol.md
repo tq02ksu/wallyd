@@ -13,11 +13,14 @@ The transport target is USB CDC JSON-Lines. Its semantic boundary is documented
 in the canonical
 [communication design](https://github.com/tq02ksu/persona/blob/main/projects/wallyd/design/communication-protocol.md),
 with the MicroPython implementation in
-[firmware/robot_server_v2.py](../../firmware/robot_server_v2.py).
+[firmware/robot_server_v2.py](../../firmware/robot_server_v2.py). The `_v2` in
+that filename is historical (it is the second firmware generation); the wire
+version it now speaks is `PROTO = 3`.
 
 Key protocol properties:
 
-- one JSON object per line, with request IDs echoed by the board;
+- one JSON object per line, with request IDs echoed by the board — in replies and
+  in the motion facts derived from the command (see below);
 - a versioned `hello` handshake reporting firmware, capabilities, limits, and
   calibration metadata;
 - continuous `velocity` messages while motion is intended, with a board-side
@@ -29,14 +32,14 @@ Key protocol properties:
 - no silent success when a requested capability is unavailable.
 - target motion fields are explicitly device-facing steps and step rates;
   user-facing `distance_m` / `speed_mps` are converted in the robotd Device
-  Adapter. Mixed units in the current v2 prototype must not become the final
+  Adapter. Mixed units in the current prototype must not become the final
   contract.
 
 ## Motion facts carry the request id of the command that started them
 
-Firmware `poc-2.2` (and later) attaches the originating command's request id to
-every motion fact derived from that command — `motion.done`, `motion.aborted`,
-`motion.progress`:
+Wire protocol v3 (`PROTO = 3`, firmware `poc-2.3` and later) attaches the
+originating command's request id to every motion fact derived from that command —
+`motion.done`, `motion.aborted`, `motion.progress`:
 
 ```text
 {"ev":"motion.done","id":7,"steps":2400}
@@ -44,30 +47,42 @@ every motion fact derived from that command — `motion.done`, `motion.aborted`,
 ```
 
 `id` is the id of the `move`/`rotate` command that started that motion round —
-not the id of the `stop` that interrupted it. When a round was started by a
-frame with no id, the field is **omitted**, never written as `null`: "no id" and
-"id is null" must stay distinguishable.
+not the id of the `stop` that interrupted it. When a round was started by a frame
+with no id (a command typed into a serial terminal, which `ok()` never answers),
+the field is **omitted**, never written as `null`: "no id" and "id is null" must
+stay distinguishable.
 
-This is not a new protocol version. `PROTO` remains `2`; the field already
-exists in the command direction and is now extended into the facts derived from
-it. A host must keep working against firmware that omits it, so the omission is
-a **degradation, not a peer** of the labelled form:
+### No compatibility layer, on purpose
 
-- labelled fact, matching id — attributed to that round (`attribution: exact`);
-- labelled fact, id of an already-finished round — attributed to *that* round and
-  handed to Task Executive, which ignores it under `first_terminal_wins`
+The board, the firmware, and robotd live in this repository, and flashing is a
+manual attended operation: `firmware/upload_v2.py` writes the firmware over the
+raw REPL as `main.py`, and one serial port has exactly one owner, so flashing
+always stops robotd. There is no second board, no OTA, and no unattended
+rollout. **A host newer than the board (or the reverse) is not a state this
+system needs to survive** — the only way to reach it is to forget one side, and
+`hello` rejects it outright with `E_FW` on the board and `E_BOARD` on the host.
+
+So `hello` keeps exact equality on `proto`, and a fact without an id is a
+violation rather than a legacy shape. The receiver's rules:
+
+- id matching a running round — attributed to it (`attribution: exact`);
+- id matching an already-finished round — attributed to *that* round and handed
+  to Task Executive, which ignores it under `first_terminal_wins`
   (`attribution: late`);
-- unlabelled fact with exactly one running round — attributed to it
-  (`attribution: inferred`);
-- unlabelled fact with zero or several running rounds, or an id that matches
-  nothing — **dropped and recorded** in `SerialMotion.attribution` with
-  `consumed: false`.
+- no id at all (`unlabelled`), or an id that matches nothing (`unknown_id`) —
+  **dropped and recorded** in `SerialMotion.attribution` with `consumed: false`.
 
-Why it matters: with no id in the push, the receiver can only pick "the most
-recent round". Two interleaved rounds then let round A's terminal fact complete
-round B, which is how a task reaches `lifecycle=completed` without having moved
-(GH-98). Dropping an unattributable fact loses a log line; guessing produces a
-false success.
+There is deliberately no "attribute it to the most recent round" fallback, and
+no "infer it because only one round is running" fallback. With no id in the push
+the receiver can only pick the most recent round; two interleaved rounds then
+let round A's terminal fact complete round B, which is how a task reaches
+`lifecycle=completed` without having moved (GH-98). Dropping an unattributable
+fact loses a log line; guessing produces a false success.
+
+The v1/v2 form of this page — `{"ev":"motion.done","steps":[...],"ts":...}` with
+no id — is preserved in
+[archive/communication-protocol.md](../archive/communication-protocol.md) and is
+not accepted by v3 receivers.
 
 TB6600 inputs in the adopted hardware revision require a low-or-high-impedance
 two-state discipline. Driving them to 3.3 V is not a safe inactive state. See

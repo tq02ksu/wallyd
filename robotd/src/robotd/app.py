@@ -32,7 +32,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Callable
 
-from . import SERVICE_NAME, __version__
+from . import PROTO_VERSION, SERVICE_NAME, __version__
 from .capabilities import Registry
 from .config import Config
 from .core.announce import PAUSE_EXPIRED_TEXT
@@ -237,8 +237,6 @@ class App:
 
     # ------------------------------------------------------------ 健康与状态
     def health(self) -> dict[str, Any]:
-        from . import PROTO_VERSION
-
         return {
             "ok": True,
             "service": self.info.name,
@@ -402,7 +400,7 @@ class App:
         # 先登记再握手：hello 失败时启动清理也必须关掉已打开的串口。
         self._register_component("board", self.board)
         try:
-            info = self.board.request("hello", {"proto": 2}, timeout_ms=1500)
+            info = self.board.request("hello", {"proto": PROTO_VERSION}, timeout_ms=1500)
         except Exception as exc:  # noqa: BLE001
             self.state._apply_link(DeviceStatus.LOST)
             raise RobotdError(
@@ -413,6 +411,22 @@ class App:
         firmware = None
         if isinstance(info, dict):
             firmware = info.get("fw")
+        # 两侧同仓发布、人工刷写，不做兼容：板子回的协议版本必须与本机**相等**。
+        # 板侧也有同样的门禁（`E_FW`），这里再查一次是因为不能靠对端自律——仿真板和
+        # 以后任何板侧实现都可能是自己写的，回什么都不奇怪。
+        board_proto = info.get("proto") if isinstance(info, dict) else None
+        if board_proto != PROTO_VERSION:
+            self.state._apply_link(DeviceStatus.LOST)
+            raise RobotdError(
+                ErrorCode.BOARD,
+                f"板侧线协议 {board_proto!r} 与本机 {PROTO_VERSION} 不一致：先刷板再起 robotd",
+                {
+                    "transport": self.config.transport_kind,
+                    "board_proto": board_proto,
+                    "host_proto": PROTO_VERSION,
+                    "firmware": firmware,
+                },
+            )
         raw_steps = info.get("steps_per_m") if isinstance(info, dict) else None
         if raw_steps is not None or not self.config.sim:
             try:

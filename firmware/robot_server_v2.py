@@ -3,11 +3,12 @@
 相对 v1（板上原 main.py）的三处关键改动 —— 正是 POC 要验证的点：
   1. **非阻塞运动**：v1 的 move/rotate 用 bitstream 一次发完所有脉冲，期间读不到串口，
      因此既无法中途 stop、也无法实现心跳看门狗。v2 把运动拆成主循环里每 20ms 推进一小片。
-  2. **协议 v2**：换行分隔 JSON，命令带 id、应答回填 id、错误带错误码。
-     动作类事件（`motion.done` / `motion.aborted`）从 FW `poc-2.2` 起也回填
-     **发起该动作的那条命令的 id**：不这样做，host 只能按「最近一次动作」猜
-     归属，两个动作回合交错时会把 A 的 `motion.done` 记到 B 上（假成功）。
-     这是把一个**已有**的字段延伸到由它派生的事实，不是新协议版本（PROTO 仍为 2）。
+  2. **线协议 v3**：换行分隔 JSON，命令带 id、应答回填 id、错误带错误码。
+     动作类事件（`motion.done` / `motion.aborted` / `motion.progress`）**必须**
+     回填发起该动作的那条命令的 id：不这样做，host 只能按「最近一次动作」猜归属，
+     两个动作回合交错时会把 A 的 `motion.done` 记到 B 上（假成功）。
+     板子、固件、robotd 同仓、人工停机刷写，不做新旧兼容 ⇒ 推送帧加必填字段就是
+     一次升版：`PROTO 2 → 3`，`hello` 仍然精确相等，不一致直接 `E_FW`。
   3. **心跳看门狗**：运动中 300ms 收不到 velocity/keepalive 就自主停机（安全兜底）。
 
 脱机 ENA（2026-10-05 起：**ENA 必接**）：
@@ -38,8 +39,8 @@ except ImportError:
 from machine import Pin
 import neopixel
 
-PROTO = 2
-FW = "poc-2.2"
+PROTO = 3
+FW = "poc-2.3"
 
 DRIVE_MOTORS = True           # 2026-10-05：左驱已接、开始单电机台面测试（右驱未到货）
 # ⚠️ 本批 TB6600 的输入光耦：**只有"高阻（悬空）"才是可靠的"关"**，拉到 3.3V 仍部分导通。
@@ -179,11 +180,11 @@ def event(ev, **kw):
     send(d)
 
 def fact_fields(rid, **kw):
-    """动作事实的字段，带回**发起这条动作的命令 id**（FW poc-2.2 起）。
+    """动作事实的字段，带回**发起这条动作的命令 id**（线协议 v3 起必填）。
 
-    只把已经存在的命令 id 回填进由它派生的事实；`rid is None`（无 id 帧发起的
-    动作，如板侧自主动作）时**省略该字段**而不是写 null —— "不知道"和"id 是空"
-    必须能被区分开，否则 host 会把一个空 id 当成可匹配的归属键。
+    `rid is None`（串口终端手工敲的无 id 帧发起的动作）时**省略该字段**而不是写
+    null —— "不知道"和"id 是空"必须能被区分开。host 收到没有 id 的动作事实会直接
+    丢弃，所以这种动作只会发生在人工调试时，不会被记进任何任务。
     """
     if rid is not None:
         kw["id"] = rid

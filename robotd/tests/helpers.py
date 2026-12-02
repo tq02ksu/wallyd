@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from robotd import PROTO_VERSION
+
 
 class FakeClock:
     """可推进的时钟。``now_ms`` 与 ``monotonic_ns`` 同步推进，便于断言时间语义。"""
@@ -136,7 +138,7 @@ class PseudoBoard:
                 if command.get("op") == "hello":
                     data = {
                         "fw": "pty-2.0",
-                        "proto": 2,
+                        "proto": PROTO_VERSION,
                         "steps_per_m": self.steps_per_m,
                     }
                 elif command.get("op") == "move":
@@ -195,7 +197,7 @@ class FakeBoard:
                 raise TimeoutError("hello timeout")
             return {
                 "fw": self.firmware,
-                "proto": 2,
+                "proto": PROTO_VERSION,
                 "caps": ["move", "stop"],
                 "steps_per_m": self.steps_per_m,
             }
@@ -313,7 +315,7 @@ class ScriptedBoard:
         with self._lock:
             self.frames.append((op, dict(args or {})))
         if op == "hello":
-            return {"fw": "scripted-2.0", "proto": 2, "steps_per_m": self.steps_per_m}
+            return {"fw": "scripted-2.0", "proto": PROTO_VERSION, "steps_per_m": self.steps_per_m}
         if op == "move":
             if self.move_error is not None:
                 raise self.move_error

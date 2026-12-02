@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
+from .. import PROTO_VERSION
 from ..core.errors import ErrorCode, RobotdError
 
 log = logging.getLogger("robotd.device.sim")
@@ -82,7 +83,7 @@ class SimBoard:
             self.state.ops.append(op)
 
             if op == "hello":
-                return {"fw": "sim-0.1.0", "proto": 2, "enabled": self.state.enabled}
+                return {"fw": "sim-0.1.0", "proto": PROTO_VERSION, "enabled": self.state.enabled}
             if op == "ping":
                 return {"pong": True}
             if op == "steps":
