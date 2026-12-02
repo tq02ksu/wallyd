@@ -64,7 +64,8 @@ def test_real_serial_round_trip_writes_steps_heartbeat_and_stop_last():
         assert move["args"] == {"left": 2400, "right": 2400, "speed": 0.15}, move
         assert board_side.wait_for(lambda cmds: any(c.get("op") == "velocity" for c in cmds))
 
-        board_side.push("motion.done", {"steps": 2400, "ts": 123})
+        # FW poc-2.2 起动作事实会带回发起它的命令 id；这里回填 move 的 id。
+        board_side.push("motion.done", {"id": move["id"], "steps": 2400, "ts": 123})
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             if _h_task_get(_task_ctx(app, task_id))["state"] == "completed":

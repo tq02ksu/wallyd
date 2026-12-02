@@ -19,6 +19,7 @@ __version__ = "0.1.0"
 CONTRACT_VERSION = 1
 
 #: 板侧线协议版本（与 firmware/robot_server_v2.py 的 PROTO 一致）
-PROTO_VERSION = 2
+#: v3：动作事实必须回带发起它的命令 id。两侧同仓发布、人工刷写，不做兼容。
+PROTO_VERSION = 3
 
 SERVICE_NAME = "robotd"

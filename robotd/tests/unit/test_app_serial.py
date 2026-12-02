@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from robotd import PROTO_VERSION
 from robotd.api.http import RouteContext, _h_task_submit
 from robotd.app import App
 from robotd.config import Config
@@ -110,12 +111,32 @@ def test_serial_hello_reads_steps_per_m_and_makes_link_ready():
     app.shutdown()
 
 
+def test_serial_hello_with_a_different_proto_version_refuses_to_start():
+    """两侧同仓同刷：板子回的协议版本与本机不等时，链路必须起不来，不能带着未知协议跑。"""
+
+    class _OldProtoBoard(FakeBoard):
+        def request(self, op: str, args=None, timeout_ms: int = 500):
+            self.calls.append((op, dict(args or {})))
+            if op == "hello":
+                return {"fw": "poc-2.1", "proto": PROTO_VERSION - 1, "steps_per_m": 3200.0}
+            raise AssertionError(f"unexpected op={op}")
+
+    app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
+    app.attach_serial_board(board=_OldProtoBoard())
+    with pytest.raises(RobotdError) as ei:
+        app.start()
+    assert ei.value.code is ErrorCode.BOARD
+    assert ei.value.details["board_proto"] == PROTO_VERSION - 1
+    assert ei.value.details["host_proto"] == PROTO_VERSION
+    app.shutdown()
+
+
 def test_serial_hello_without_steps_per_m_fails_explicitly():
     class _NoCalibrationBoard(FakeBoard):
         def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
             self.calls.append((op, dict(args or {})))
             if op == "hello":
-                return {"fw": "no-cal", "proto": 2}
+                return {"fw": "no-cal", "proto": PROTO_VERSION}
             raise AssertionError(f"unexpected op={op}")
 
     app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())

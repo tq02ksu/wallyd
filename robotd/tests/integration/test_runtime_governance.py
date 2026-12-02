@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from robotd import PROTO_VERSION
 from robotd.api.http import RouteContext, _h_task_get, _h_task_submit
 from robotd.app import App
 from robotd.config import Config
@@ -41,7 +42,7 @@ class _BlockingStopBoard:
     def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
         self.calls.append(op)
         if op == "hello":
-            return {"fw": "sim-blocking-stop", "proto": 2}
+            return {"fw": "sim-blocking-stop", "proto": PROTO_VERSION}
         raise AssertionError(f"unexpected request op={op}")
 
     def notify(self, op: str, args: dict[str, Any] | None = None) -> None:

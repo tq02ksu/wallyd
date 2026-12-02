@@ -9,6 +9,7 @@ import types
 
 import pytest
 
+from robotd import PROTO_VERSION
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.device.serial import SerialBoard, encode_request, encode_stop
 from tests.helpers import FakeSerial, fake_serial_board
@@ -77,7 +78,7 @@ def test_pyserial_missing_is_an_explicit_unavailable(monkeypatch):
 def test_move_frame_is_json_lines_with_monotonic_id():
     board, fake = fake_serial_board()
     try:
-        board.request("hello", {"proto": 2})
+        board.request("hello", {"proto": PROTO_VERSION})
         board.request("move", {"left": 2400, "right": 2400, "speed": 0.15})
     finally:
         board.close()
@@ -124,7 +125,7 @@ def test_request_timeout_is_reported_not_swallowed():
 
 def test_stop_frame_has_no_id_and_nothing_is_written_after_close():
     board, fake = fake_serial_board()
-    board.request("hello", {"proto": 2})
+    board.request("hello", {"proto": PROTO_VERSION})
     before = len(fake.writes)
     board.notify("stop")
     assert fake.writes[before:] == [b'{"op":"stop"}\n']
@@ -175,7 +176,7 @@ def test_write_failure_marks_lost_without_holding_the_write_lock():
 
     board.set_event_handler(handler)
     with pytest.raises(RobotdError) as ei:
-        board.request("hello", {"proto": 2})
+        board.request("hello", {"proto": PROTO_VERSION})
     board.close()
     assert ei.value.code is ErrorCode.LINK
     assert seen == [("device.lost", {"device": "esp32", "reason": "device_lost"})], seen

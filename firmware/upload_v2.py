@@ -2,7 +2,7 @@
 """把 robot_server_v2.py 上传成板子的 main.py（raw REPL + base64 分块，带长度校验）。
 
 为什么用 base64 分块：raw REPL 对超长粘贴不友好，而逐行转义写入容易被引号/反斜杠咬到。
-串口走 `lib/pyshim`（仅标准库 termios）。
+串口走 `src/lib/pyshim`（仅标准库 termios）。
 """
 import argparse
 import base64
@@ -11,7 +11,11 @@ import select
 import sys
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+# 重构后 pyshim 位于 src/lib；这里按仓库根定位，避免依赖调用时的 cwd。
+sys.path.insert(
+    0,
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "lib"),
+)
 from pyshim.serial import Serial  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
