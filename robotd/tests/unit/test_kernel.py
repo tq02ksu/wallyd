@@ -83,6 +83,25 @@ def test_invalid_event_name_rejected():
             k.emit(bad)
 
 
+def test_registered_event_rejects_missing_required_payload_field_before_sequence():
+    k = make_kernel()
+
+    with pytest.raises(EventContractError, match="device"):
+        k.emit("device.changed", state="error")
+
+    assert k.last_seq == 0
+    assert k.recent_events() == []
+
+
+def test_registered_event_allows_extra_payload_fields_for_forward_compatibility():
+    k = make_kernel()
+
+    event = k.emit("device.changed", device="pump", state="on", future_field={"v": 1})
+
+    assert event.seq == 1
+    assert event.payload["future_field"] == {"v": 1}
+
+
 # ---------------------------------------------------------------- 内部字段不外泄
 def test_internal_keys_are_scrubbed_recursively():
     k = make_kernel()
@@ -235,7 +254,7 @@ def test_board_reset_invalidates_pose_and_resets_odometry():
 
     k.state._apply_pose(Pose(x=1.2))
     k.state._apply_odometry(left_commanded=500, right_commanded=500)
-    k.emit("device.reset", device="esp32", firmware="poc-2.1", pose_valid=False, odometry_reset=True)
+    k.emit("device.reset", device="esp32", firmware="poc-2.1")
     snap = k.snapshot()
     assert snap["pose"]["valid"] is False
     assert snap["odometry"]["left_commanded"] == 0
@@ -318,7 +337,7 @@ def test_pending_state_invisible_during_reduce():
             seen.append(k.snapshot())
 
     k.reduce_step_hook = hook
-    k.emit("device.reset", device="esp32", firmware="poc-3.0", pose_valid=False, odometry_reset=True)
+    k.emit("device.reset", device="esp32", firmware="poc-3.0")
     k.reduce_step_hook = None
 
     assert seen and seen[0]["firmware"] == "poc-2.1"
@@ -340,13 +359,7 @@ def test_device_reset_failure_restores_pose_and_odometry():
 
     k.reduce_step_hook = boom_at("device.reset.pose")
     with pytest.raises(RuntimeError, match="injected reduce failure"):
-        k.emit(
-            "device.reset",
-            device="esp32",
-            firmware="poc-9.9",
-            pose_valid=False,
-            odometry_reset=True,
-        )
+        k.emit("device.reset", device="esp32", firmware="poc-9.9")
     k.reduce_step_hook = None
 
     after = k.snapshot()
@@ -368,13 +381,7 @@ def test_injected_reduce_failure_publishes_state_rejected_event():
 
     k.reduce_step_hook = boom_at("device.reset.odometry")
     with pytest.raises(RuntimeError, match="injected reduce failure"):
-        k.emit(
-            "device.reset",
-            device="esp32",
-            firmware="poc-9.9",
-            pose_valid=False,
-            odometry_reset=True,
-        )
+        k.emit("device.reset", device="esp32", firmware="poc-9.9")
     k.reduce_step_hook = None
 
     # 被拒事件本身不进日志、不补发；只有说明「这次归并没有生效」的 state.rejected
@@ -392,7 +399,7 @@ def test_injected_reduce_failure_publishes_state_rejected_event():
     rejected = k._log[-1]
     assert set(rejected.payload) == {"type", "payload_keys", "reason"}
     assert rejected.payload["type"] == "device.reset"
-    assert rejected.payload["payload_keys"] == ["device", "firmware", "odometry_reset", "pose_valid"]
+    assert rejected.payload["payload_keys"] == ["device", "firmware"]
     assert rejected.payload["reason"] == "reduce_failed"
     assert not (set(rejected.payload) & FORBIDDEN_PAYLOAD_KEYS)
     assert "poc-9.9" not in str(rejected.to_public())

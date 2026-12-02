@@ -133,6 +133,10 @@ def motion_ops(board: ScriptedBoard) -> list[str]:
     return [op for op, _args in board.motion_frames()]
 
 
+def push_motion(board: ScriptedBoard, event: str, **payload: Any) -> None:
+    board.push(event, {"command_id": board.last_request_id("move"), **payload})
+
+
 def frames_frozen(board: ScriptedBoard, *, settle: float = 0.25) -> tuple[bool, int, int]:
     before = len(board.motion_frames())
     time.sleep(settle)
@@ -177,7 +181,19 @@ def stop_chain() -> None:
             "运动期有 velocity 心跳", wait_until(lambda: "velocity" in motion_ops(board)), motion_ops(board)
         )
 
-        board.push("motion.done", {"steps": 2400, "ts": 123})
+        ena_seq = app.kernel.last_seq
+        board.push("board.ena.changed", {"state": "engaged", "why": "motion start"})
+        board.push("board.ena.release_scheduled", {"in_ms": 200, "why": "motion stop"})
+        wait_until(lambda: len(app.recent_board_facts()) == 2)
+        check(
+            "板侧 ENA 事实留私有、不增加公开事件序号",
+            [fact.type for fact in app.recent_board_facts()]
+            == ["board.ena.changed", "board.ena.release_scheduled"]
+            and app.kernel.last_seq == ena_seq,
+            {"facts": [fact.type for fact in app.recent_board_facts()], "seq": app.kernel.last_seq},
+        )
+
+        push_motion(board, "board.motion.done", steps=2400)
         wait_until(lambda: _h_task_get(task_ctx(app, task_id))["state"] == "completed")
         done = _h_task_get(task_ctx(app, task_id))
         dump("GET /v1/tasks/{id} after motion.done", done)
@@ -199,7 +215,7 @@ def stop_chain() -> None:
         check("终态后不再有运动帧", frozen, {"before": before, "after": after})
 
         seq = app.kernel.last_seq
-        board.push("motion.done", {"steps": 2400})
+        push_motion(board, "board.motion.done", steps=2400)
         late = _h_task_get(task_ctx(app, task_id))
         check(
             "晚到 motion.done 只进日志，不改终态",
@@ -440,7 +456,7 @@ def board_abort_chain() -> None:
     try:
         task_id = submit_move(app)
         wait_until(lambda: "velocity" in motion_ops(board))
-        board.push("motion.aborted", {"reason": "watchdog", "hb_age_ms": 300})
+        push_motion(board, "board.motion.aborted", reason="watchdog", hb_age_ms=300)
         wait_until(lambda: app.tasks.get(task_id).terminal)
         public = _h_task_get(task_ctx(app, task_id))
         dump("motion.aborted 后的任务", {"state": public["state"], "result": public["result"]})
@@ -482,13 +498,13 @@ def terminal_row(path: str) -> dict[str, Any]:
         task_id = submit_move(app)
         wait_until(lambda: "velocity" in motion_ops(board))
         if path == "done":
-            board.push("motion.done", {"steps": 2400})
+            push_motion(board, "board.motion.done", steps=2400)
         elif path == "stop":
             app.safety.request_stop(cause=StopCause.USER_VOICE)
         elif path == "safety_word":
             feed(app, ev="safety_word", utterance_id="ear-ledger", text="停")
         elif path == "board_abort":
-            board.push("motion.aborted", {"reason": "watchdog", "hb_age_ms": 300})
+            push_motion(board, "board.motion.aborted", reason="watchdog", hb_age_ms=300)
         elif path == "cancel":
             _h_task_cancel(task_ctx(app, task_id, method="DELETE"))
         wait_until(lambda: app.tasks.get(task_id).terminal)

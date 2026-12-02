@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from .. import PROTO_VERSION
 from ..core.errors import ErrorCode, RobotdError
+from .board_protocol import board_event_types
 
 log = logging.getLogger("robotd.device.sim")
 
@@ -83,7 +84,12 @@ class SimBoard:
             self.state.ops.append(op)
 
             if op == "hello":
-                return {"fw": "sim-0.1.0", "proto": PROTO_VERSION, "enabled": self.state.enabled}
+                return {
+                    "fw": "sim-0.1.0",
+                    "proto": PROTO_VERSION,
+                    "enabled": self.state.enabled,
+                    "events": sorted(board_event_types()),
+                }
             if op == "ping":
                 return {"pong": True}
             if op == "steps":
@@ -134,7 +140,7 @@ class SimBoard:
         if self._on_event:
             self._on_event(
                 "device.reset",
-                {"device": "esp32", "firmware": fw, "pose_valid": False, "odometry_reset": True},
+                {"device": "esp32", "firmware": fw},
             )
 
     def sim_board_stop(self, reason: str = "watchdog") -> None:

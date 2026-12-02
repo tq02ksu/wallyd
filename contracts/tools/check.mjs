@@ -72,7 +72,28 @@ fs.rmSync(TMP, { recursive: true, force: true });
 // ---------------------------------------------------------------- 2. 语义断言
 const spec = parse(fs.readFileSync(path.join(ROOT, 'openapi.yaml'), 'utf8'));
 const events = JSON.parse(fs.readFileSync(path.join(ROOT, 'events.json'), 'utf8'));
+const boardWire = JSON.parse(fs.readFileSync(path.join(ROOT, 'board-wire.json'), 'utf8'));
 const semantic = [];
+
+// 2.0 板侧 wire event 与公开事件是两份契约，但都必须有清晰边界。
+{
+  if (!Number.isInteger(boardWire.protocol) || boardWire.protocol <= 0) {
+    semantic.push('board-wire.json 必须有正整数 protocol');
+  }
+  const seen = new Set();
+  for (const ev of boardWire.events ?? []) {
+    if (typeof ev.type !== 'string' || !ev.type.startsWith('board.')) {
+      semantic.push(`board-wire.json 事件必须使用 board.* 命名空间：${JSON.stringify(ev.type)}`);
+      continue;
+    }
+    if (seen.has(ev.type)) semantic.push(`board-wire.json 事件重复：${ev.type}`);
+    seen.add(ev.type);
+    if (!ev.fields || typeof ev.fields !== 'object') {
+      semantic.push(`board-wire.json ${ev.type} 缺 fields 对象`);
+    }
+  }
+  if (seen.size === 0) semantic.push('board-wire.json 没有登记任何板侧事件');
+}
 
 // 2.1 公开面不许有硬件原语 / estop
 const BANNED_OPS = /estop|gpio|pin_|pwm|serial|ena_|motor_|drive_|raw_/i;

@@ -26,6 +26,7 @@ import socket
 import sys
 import threading
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,9 +47,17 @@ from .core.kernel import EventKernel
 from .core.state import RobotStateStore
 from .core.types import DeviceStatus, now_ms
 from .device.calibration import CalibrationService
+from .device.board_protocol import (
+    BOARD_MOTION_ABORTED,
+    BOARD_MOTION_DONE,
+    BOARD_MOTION_PROGRESS,
+    BoardProtocolError,
+    board_event_types,
+    require_board_event_set,
+)
 from .device.motion import SerialMotion
 from .input.router import VoiceInputRouter
-from .interfaces.ports import BoardPort, Clock, MotionEpisodePort
+from .interfaces.ports import BoardEvent, BoardLinkLost, BoardObservation, BoardPort, Clock, MotionEpisodePort
 from .motion.arbiter import ResourceArbiter
 from .motion.fake import FakeMotion
 from .motion.guard import MotionEnvelope, RuntimeGuard
@@ -98,6 +107,8 @@ class App:
         #: 当前 Motion 端口：--sim 用 FakeMotion，真机用 SerialMotion；都没有则为 None。
         self._motion_port: MotionEpisodePort | None = None
         self.serial_motion: SerialMotion | None = None
+        #: 板侧私有事实的最近记录（boot/ENA）；不是 robotd 公开事件。
+        self._board_facts: deque[BoardEvent] = deque(maxlen=64)
         self.instance_id = instance_id or f"robotd-{uuid.uuid4().hex[:8]}"
         self.info = AppInfo()
 
@@ -254,6 +265,10 @@ class App:
     def snapshot(self) -> dict[str, Any]:
         return self.kernel.snapshot()
 
+    def recent_board_facts(self, limit: int = 32) -> list[BoardEvent]:
+        """诊断读取：板侧私有事实，不进入公开事件流。"""
+        return list(self._board_facts)[-max(1, int(limit)) :]
+
     @property
     def steps_per_m(self) -> float | None:
         """最近一次 ``hello`` 回读的每米步数；未握手或失败时为 None。"""
@@ -301,7 +316,9 @@ class App:
             board = SimBoard()
         self.board = board
         if hasattr(board, "_on_event"):
-            board._on_event = self.safety.handle_board_event
+            # SimBoard 是进程内测试替身，可直接注入 host 语义；真实 SerialBoard 只送
+            # 经 board-wire contract 校验的 BoardEvent/BoardLinkLost。
+            board._on_event = self._sim_board_event
         self._motion_port = self.fake_motion
         log.info("已装配仿真板（--sim）：无硬件，不驱动电机")
 
@@ -371,21 +388,41 @@ class App:
             log.warning("记录 device.changed 失败", exc_info=True)
         log.error("板侧不可用：%s", reason)
 
-    def _board_event(self, event_type: str, payload: dict[str, Any] | None) -> None:
-        """板侧上报统一入口：运动事实进 Serial Motion，其余进 Safety 编排。"""
-        body = dict(payload or {})
-        if event_type in {"motion.done", "motion.aborted"}:
+    def _board_event(self, observation: BoardObservation) -> None:
+        """真实板侧事实的单向适配入口；任何 ``board.*`` 都不会直接进内核。"""
+        if isinstance(observation, BoardLinkLost):
+            self.safety.handle_board_link_lost(observation.reason)
+            return
+        fact = observation
+        if fact.type in {BOARD_MOTION_DONE, BOARD_MOTION_ABORTED, BOARD_MOTION_PROGRESS}:
             motion = self.serial_motion
-            if motion is not None and motion.handle_board_event(event_type, body):
+            if motion is not None and motion.handle_board_event(fact):
                 return
-            log.warning("板侧 %s 没有匹配的 Serial Motion 动作，已忽略", event_type)
+            log.warning("板侧 %s 没有匹配的 Serial Motion 动作，已丢弃", fact.type)
             return
-        if event_type.startswith("motion."):
-            # 板侧还有 motion.progress 等未进入公开事件登记表的推送：不把未登记事件
-            # 塞进内核，也不用它升级任务终态/物理达成。
-            log.debug("板侧 %s 未映射到公开契约，已忽略", event_type)
+        self._record_board_fact(fact)
+
+    def _record_board_fact(self, fact: BoardEvent) -> None:
+        """记录 boot/ENA 等设备私有事实；公开状态只在明确映射后发布。"""
+        self._board_facts.append(fact)
+        log.debug("板侧事实 %s：%s", fact.type, dict(fact.payload))
+
+    def _sim_board_event(self, event_type: str, payload: dict[str, Any] | None) -> None:
+        """SimBoard 的进程内 host 语义注入；只允许仿真已有的四类事实。"""
+        body = dict(payload or {})
+        if event_type == "device.lost":
+            self.safety.handle_board_link_lost(str(body.get("reason") or "sim_lost"))
             return
-        self.safety.handle_board_event(event_type, body)
+        if event_type in {"safety.stopped", "safety.stop_requested"}:
+            self.safety.handle_sim_safety_event(event_type, body)
+            return
+        if event_type == "device.reset":
+            try:
+                self.kernel.emit("device.reset", body)
+            except Exception:  # noqa: BLE001 - 仿真故障注入不能让测试线程静默死亡
+                log.warning("仿真板注入 %s 失败", event_type, exc_info=True)
+            return
+        log.warning("仿真板注入未支持的 host 事件：%s", event_type)
 
     def _start_board_link(self) -> None:
         """建立板侧链路。
@@ -427,6 +464,20 @@ class App:
                     "firmware": firmware,
                 },
             )
+        advertised = info.get("events") if isinstance(info, dict) else None
+        try:
+            require_board_event_set(advertised)
+        except BoardProtocolError as exc:
+            self.state._apply_link(DeviceStatus.LOST)
+            raise RobotdError(
+                ErrorCode.BOARD,
+                f"板侧 hello 事件集与本机 wire contract 不一致：{exc}",
+                {
+                    "transport": self.config.transport_kind,
+                    "board_events": advertised,
+                    "host_events": sorted(board_event_types()),
+                },
+            ) from exc
         raw_steps = info.get("steps_per_m") if isinstance(info, dict) else None
         if raw_steps is not None or not self.config.sim:
             try:

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from robotd import PROTO_VERSION
+from robotd.device.board_protocol import board_event_types, parse_board_event
+from robotd.interfaces.ports import BoardLinkLost, BoardObservation
 
 
 class FakeClock:
@@ -140,6 +142,7 @@ class PseudoBoard:
                         "fw": "pty-2.0",
                         "proto": PROTO_VERSION,
                         "steps_per_m": self.steps_per_m,
+                        "events": sorted(board_event_types()),
                     }
                 elif command.get("op") == "move":
                     steps = int(command.get("args", {}).get("left", 0))
@@ -188,7 +191,7 @@ class FakeBoard:
     steps_per_m: float = 8000.0
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     closed: bool = False
-    event_handler: Callable[[str, dict[str, Any]], None] | None = field(default=None, repr=False)
+    event_handler: Callable[[BoardObservation], None] | None = field(default=None, repr=False)
 
     def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
         self.calls.append((op, dict(args or {})))
@@ -200,6 +203,7 @@ class FakeBoard:
                 "proto": PROTO_VERSION,
                 "caps": ["move", "stop"],
                 "steps_per_m": self.steps_per_m,
+                "events": sorted(board_event_types()),
             }
         if op == "move":
             steps = abs(int((args or {}).get("left", 0)))
@@ -216,12 +220,12 @@ class FakeBoard:
     def close(self) -> None:
         self.closed = True
 
-    def set_event_handler(self, handler: Callable[[str, dict[str, Any]], None] | None) -> None:
+    def set_event_handler(self, handler: Callable[[BoardObservation], None] | None) -> None:
         self.event_handler = handler
 
     def push(self, event: str, payload: dict[str, Any]) -> None:
         if self.event_handler is not None:
-            self.event_handler(event, payload)
+            self.event_handler(parse_board_event({"ev": event, **payload}))
 
 
 class PendingReply:
@@ -287,7 +291,7 @@ class ScriptedBoard:
         #: 模拟 FW ``poc-2.2`` 起「动作事实带回发起它的命令 id」。
         self.request_ids: list[tuple[str, int]] = []
         self._next_id = 0
-        self._handler: Callable[[str, dict[str, Any]], None] | None = None
+        self._handler: Callable[[BoardObservation], None] | None = None
         self._pending: PendingReply | None = None
         self._lock = threading.Lock()
 
@@ -305,7 +309,7 @@ class ScriptedBoard:
                     return request_id
         raise AssertionError(f"ScriptedBoard 没有发出过 {op} 请求")
 
-    def set_event_handler(self, handler: Callable[[str, dict[str, Any]], None] | None) -> None:
+    def set_event_handler(self, handler: Callable[[BoardObservation], None] | None) -> None:
         self._handler = handler
 
     def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
@@ -315,7 +319,12 @@ class ScriptedBoard:
         with self._lock:
             self.frames.append((op, dict(args or {})))
         if op == "hello":
-            return {"fw": "scripted-2.0", "proto": PROTO_VERSION, "steps_per_m": self.steps_per_m}
+            return {
+                "fw": "scripted-2.0",
+                "proto": PROTO_VERSION,
+                "steps_per_m": self.steps_per_m,
+                "events": sorted(board_event_types()),
+            }
         if op == "move":
             if self.move_error is not None:
                 raise self.move_error
@@ -355,10 +364,11 @@ class ScriptedBoard:
 
     def push(self, event: str, payload: dict[str, Any]) -> None:
         assert self._handler is not None
-        self._handler(event, payload)
+        self._handler(parse_board_event({"ev": event, **payload}))
 
     def lose_link(self) -> None:
-        self.push("device.lost", {"device": "esp32", "reason": "device_lost"})
+        assert self._handler is not None
+        self._handler(BoardLinkLost(reason="device_lost"))
 
     def close(self) -> None:
         self.closed = True

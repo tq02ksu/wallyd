@@ -5,7 +5,30 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Protocol, runtime_checkable
+
+
+@dataclass(frozen=True)
+class BoardEvent:
+    """一条已通过板侧 wire contract 校验的设备事实。
+
+    ``type`` 只取 ``contracts/board-wire.json`` 的 ``board.*`` 名；它**不是**
+    robotd 公开事件名。把板侧事实映射成 RobotTask/公开事件是 Device Adapter 的职责。
+    """
+
+    type: str
+    payload: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class BoardLinkLost:
+    """host 自己观察到的链路丢失，不是板侧发来的 wire event。"""
+
+    reason: str
+
+
+BoardObservation = BoardEvent | BoardLinkLost
 
 
 @runtime_checkable

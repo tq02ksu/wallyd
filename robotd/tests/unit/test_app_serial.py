@@ -11,7 +11,8 @@ from robotd.api.http import RouteContext, _h_task_submit
 from robotd.app import App
 from robotd.config import Config
 from robotd.core.errors import ErrorCode, RobotdError
-from tests.helpers import FakeBoard, FakeClock
+from robotd.device.board_protocol import board_event_types
+from tests.helpers import FakeBoard, FakeClock, fake_serial_board
 
 
 class _Headers:
@@ -136,7 +137,11 @@ def test_serial_hello_without_steps_per_m_fails_explicitly():
         def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
             self.calls.append((op, dict(args or {})))
             if op == "hello":
-                return {"fw": "no-cal", "proto": PROTO_VERSION}
+                return {
+                    "fw": "no-cal",
+                    "proto": PROTO_VERSION,
+                    "events": sorted(board_event_types()),
+                }
             raise AssertionError(f"unexpected op={op}")
 
     app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
@@ -146,3 +151,88 @@ def test_serial_hello_without_steps_per_m_fails_explicitly():
     assert ei.value.code is ErrorCode.UNAVAILABLE
     assert "steps_per_m" in ei.value.message
     app.shutdown()
+
+
+def test_serial_hello_event_set_must_match_board_wire_contract():
+    class _WrongEventsBoard(FakeBoard):
+        def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
+            self.calls.append((op, dict(args or {})))
+            if op == "hello":
+                return {
+                    "fw": "wrong-events",
+                    "proto": PROTO_VERSION,
+                    "steps_per_m": 8000.0,
+                    "events": ["board.motion.done"],
+                }
+            raise AssertionError(f"unexpected op={op}")
+
+    app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
+    app.attach_serial_board(board=_WrongEventsBoard())
+    with pytest.raises(RobotdError) as ei:
+        app.start()
+    assert ei.value.code is ErrorCode.BOARD
+    assert "事件集" in ei.value.message
+    app.shutdown()
+
+
+def test_ena_and_boot_facts_stay_private_and_do_not_raise_event_contract_error():
+    board = FakeBoard()
+    app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
+    app.attach_serial_board(board=board)
+    app.start()
+    before_seq = app.kernel.last_seq
+
+    board.push("board.ena.changed", {"state": "engaged", "why": "motion start"})
+    board.push(
+        "board.boot",
+        {
+            "fw": "poc-2.4",
+            "drive_motors": True,
+            "steps_per_m": 8000.0,
+            "wheelbase_mm": 120.0,
+            "calib_source": "default",
+        },
+    )
+
+    assert app.kernel.last_seq == before_seq
+    assert [fact.type for fact in app.recent_board_facts()] == [
+        "board.ena.changed",
+        "board.boot",
+    ]
+    app.shutdown()
+
+
+def test_serial_ena_replay_stays_private_through_the_real_parser():
+    hello = {
+        "fw": "poc-2.4",
+        "proto": PROTO_VERSION,
+        "steps_per_m": 8000.0,
+        "events": sorted(board_event_types()),
+    }
+    board, fake = fake_serial_board({"hello": {"ok": True, "data": hello}})
+    app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
+    app.attach_serial_board(board=board)
+    app.start()
+    before_seq = app.kernel.last_seq
+    try:
+        fake.feed_json({"ev": "board.ena.changed", "state": "engaged", "why": "motion start"})
+        fake.feed_json({"ev": "board.ena.release_scheduled", "in_ms": 200, "why": "motion stop"})
+        _wait_until(lambda: len(app.recent_board_facts()) == 2)
+        assert app.kernel.last_seq == before_seq
+        assert [fact.type for fact in app.recent_board_facts()] == [
+            "board.ena.changed",
+            "board.ena.release_scheduled",
+        ]
+    finally:
+        app.shutdown()
+
+
+def _wait_until(predicate, timeout: float = 2.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.005)
+    raise AssertionError("等待条件超时")

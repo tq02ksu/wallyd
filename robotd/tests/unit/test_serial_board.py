@@ -12,6 +12,7 @@ import pytest
 from robotd import PROTO_VERSION
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.device.serial import SerialBoard, encode_request, encode_stop
+from robotd.interfaces.ports import BoardEvent, BoardLinkLost
 from tests.helpers import FakeSerial, fake_serial_board
 
 
@@ -141,36 +142,51 @@ def test_encoder_is_the_single_frame_source():
 
 
 def test_push_events_reach_the_callback():
-    seen: list[tuple[str, dict]] = []
+    seen: list[BoardEvent] = []
     board, fake = fake_serial_board()
-    board.set_event_handler(lambda ev, payload: seen.append((ev, payload)))
-    fake.feed_json({"ev": "motion.done", "steps": 2400, "ts": 123})
+    board.set_event_handler(seen.append)
+    fake.feed_json({"ev": "board.motion.done", "command_id": 7, "steps": 2400})
     _wait_until(lambda: seen)
     board.close()
-    assert seen == [("motion.done", {"steps": 2400, "ts": 123})], seen
+    assert seen == [BoardEvent("board.motion.done", {"command_id": 7, "steps": 2400})], seen
+
+
+def test_unregistered_or_malformed_board_event_is_logged_and_not_delivered(caplog):
+    seen: list[BoardEvent] = []
+    board, fake = fake_serial_board()
+    board.set_event_handler(seen.append)
+    try:
+        fake.feed_json({"ev": "ena.changed", "state": "engaged"})
+        fake.feed_json({"ev": "board.motion.done", "steps": 2400, "id": 7})
+        _wait_until(lambda: len(caplog.records) >= 2)
+    finally:
+        board.close()
+    assert seen == []
+    assert "未登记" in caplog.text
+    assert "未声明字段" in caplog.text
 
 
 def test_read_failure_marks_device_lost_once_and_fails_pending_requests():
-    seen: list[tuple[str, dict]] = []
+    seen: list[BoardLinkLost] = []
     fake = FakeSerial()
     board = SerialBoard("/dev/fake-serial", 115200, open_fn=lambda *_: fake, timeout_s=0.01)
-    board.set_event_handler(lambda ev, payload: seen.append((ev, payload)))
+    board.set_event_handler(seen.append)
     fake.read_error = OSError("device disappeared")
     with pytest.raises(RobotdError) as ei:
         board.request("move", {"left": 2400, "right": 2400}, timeout_ms=500)
     board.close()
     assert ei.value.code is ErrorCode.LINK
-    assert seen == [("device.lost", {"device": "esp32", "reason": "device_lost"})], seen
+    assert len(seen) == 1 and isinstance(seen[0], BoardLinkLost), seen
 
 
 def test_write_failure_marks_lost_without_holding_the_write_lock():
-    seen: list[tuple[str, dict]] = []
+    seen: list[BoardLinkLost] = []
     fake = FakeSerial()
     fake.write_error = OSError("device disappeared")
     board = SerialBoard("/dev/fake-serial", 115200, open_fn=lambda *_: fake, timeout_s=0.01)
 
-    def handler(event: str, payload: dict) -> None:
-        seen.append((event, payload))
+    def handler(event: BoardLinkLost) -> None:
+        seen.append(event)
         # 停止路径可能在 device.lost 处理器里再写一帧；不能在写锁内死锁。
         board.notify("stop")
 
@@ -179,7 +195,7 @@ def test_write_failure_marks_lost_without_holding_the_write_lock():
         board.request("hello", {"proto": PROTO_VERSION})
     board.close()
     assert ei.value.code is ErrorCode.LINK
-    assert seen == [("device.lost", {"device": "esp32", "reason": "device_lost"})], seen
+    assert len(seen) == 1 and isinstance(seen[0], BoardLinkLost), seen
 
 
 def _wait_until(predicate, timeout: float = 2.0) -> None:

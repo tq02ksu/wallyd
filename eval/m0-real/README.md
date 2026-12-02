@@ -20,8 +20,8 @@ evidence_level: 手册
 - [ ] 轮子已装、车体有安全测试空间；不会从桌面跌落。
 - [ ] 卷尺（或地面标尺）、能录像的手机/相机、秒表。
 - [ ] 人工明确授权：上电、运动、拔串口、必要时刷固件。
-- [ ] `hello` 的 `proto` 与 `robotd` 的 `PROTO_VERSION` 相等（当前都是 `3`）；
-      `fw` 记录为 `poc-2.3`。
+- [ ] `hello` 的 `proto` 与 `robotd` 的 `PROTO_VERSION` 相等（当前都是 `4`）；
+      `fw` 记录为 `poc-2.4`，且 `events` 与 `contracts/board-wire.json` 精确一致。
 - [ ] 记录现场配置：串口设备、`steps_per_m`、`wheelbase_mm`、`calib_source`、
       `microsteps`、commit。**`steps_per_m` 是装车标定值，不是测试常数。**
 
@@ -117,8 +117,8 @@ python3 eval/m0-real/probe_board.py watchdog \
 它会正常发几条心跳后静默，预期看到：
 
 ```text
-{"id": 401, "reason": "watchdog", "ev": "motion.aborted", "hb_age_ms": 300}
-{"why": "watchdog", "ev": "ena.changed", "state": "released"}
+{"command_id": 401, "reason": "watchdog", "ev": "board.motion.aborted", "hb_age_ms": 300}
+{"why": "watchdog", "ev": "board.ena.changed", "state": "released"}
 ```
 
 取证要贴：最后一条心跳时间、`motion.aborted` 时间、`status` 的

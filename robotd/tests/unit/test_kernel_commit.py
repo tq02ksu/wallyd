@@ -28,7 +28,7 @@ def test_commit_publishes_state_sequence_log_and_subscribers():
     seen: list[str] = []
     kernel.subscribe(["*"], lambda ev: seen.append(ev.type))
 
-    event = kernel.commit("safety.stopped", lambda _st: {"reason": "test"})
+    event = kernel.commit("safety.stopped", lambda _st: {"reason": "test", "source": "host"})
 
     assert event is not None
     assert event.seq == 1
@@ -40,7 +40,10 @@ def test_commit_publishes_state_sequence_log_and_subscribers():
 def test_commit_plan_sees_the_staged_store_and_writes_land():
     kernel = make_kernel()
 
-    kernel.commit("safety.stopped", lambda st: st.resources.update({"base_motion": "t1"}) or {"ok": True})
+    kernel.commit(
+        "safety.stopped",
+        lambda st: st.resources.update({"base_motion": "t1"}) or {"reason": "test", "source": "host"},
+    )
 
     assert kernel.read(lambda st: dict(st.resources)) == {"base_motion": "t1"}
 
@@ -79,6 +82,16 @@ def test_commit_rejects_unregistered_event_before_consuming_a_sequence():
 
     with pytest.raises(EventContractError):
         kernel.commit("task.not_a_real_event", lambda _st: {})
+
+    assert kernel.last_seq == 0
+    assert kernel.recent_events() == []
+
+
+def test_commit_rejects_missing_required_payload_before_consuming_a_sequence():
+    kernel = make_kernel()
+
+    with pytest.raises(EventContractError, match="source"):
+        kernel.commit("safety.stopped", lambda _st: {"reason": "test"})
 
     assert kernel.last_seq == 0
     assert kernel.recent_events() == []

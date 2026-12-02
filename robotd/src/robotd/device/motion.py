@@ -4,16 +4,17 @@
 
 - 用户意图 ``distance_m`` / ``speed_mps`` → 板侧步数/现有 v2 move 参数；
 - 运动期间按 ``heartbeat_hz`` 发 ``velocity`` 续板侧看门狗；
-- 把板侧 ``motion.done`` / ``motion.aborted`` 补成契约事实，交给 Task Executive。
+- 把板侧 ``board.motion.done`` / ``board.motion.aborted`` 补成公开契约事实，交给
+  Task Executive；板侧 ``board.motion.progress`` 只作内部开放环进度，不冒充完成证据。
 
 它**不**创建/终结 RobotTask，也不把串口写成功或 ``motion.done`` 当成物理达成。
 所有写帧都经过 ``MotionStartGate.emit_frame()``；停止撤销 gate 后不会再出现
 ``move``/``velocity`` 帧。
 
-板侧事实的归属（GH-98）
+板侧事实的归属
 -----------------------
 
-线协议 v3 起，动作事实**必须**回带发起它的那条命令的 ``id``。归属只按这个 id：
+线协议 v4 起，动作事实回带发起它的那条命令的 ``command_id``。归属只按这个 id：
 
 - ``exact``：id 匹配到一个**进行中**的动作回合；
 - ``late``：id 匹配到一个**已终结**的回合——事实照原样交给 Task Executive，由
@@ -38,7 +39,12 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 
 from ..core.errors import ErrorCode, RobotdError
-from ..interfaces.ports import BoardPort, MotionStartGatePort
+from ..interfaces.ports import BoardEvent, BoardPort, MotionStartGatePort
+from .board_protocol import (
+    BOARD_MOTION_ABORTED,
+    BOARD_MOTION_DONE,
+    BOARD_MOTION_PROGRESS,
+)
 
 log = logging.getLogger("robotd.device.motion")
 
@@ -107,6 +113,8 @@ class SerialMotion:
         self.attribution: list[dict[str, Any]] = []
         #: 测试/诊断：start 调用历史（不代表物理动作）。
         self.started: list[dict[str, Any]] = []
+        #: 板侧开放环进度，按 task_id 保存最近一次；它不是物理位移或完成证据。
+        self.progress: dict[str, float] = {}
 
     # ------------------------------------------------------------ MotionEpisodePort
     def validate_move(self, *, distance_m: float, speed_mps: float | None = None) -> None:
@@ -226,21 +234,31 @@ class SerialMotion:
             self._cleanup(task_id)
 
     # ------------------------------------------------------------ 板侧事实
-    def handle_board_event(self, event_type: str, payload: Mapping[str, Any] | None) -> bool:
+    def handle_board_event(self, event: BoardEvent) -> bool:
         """把板侧推送转成契约事实；返回是否消费。
 
         归属规则见模块 docstring：**只按板侧回填的请求 id 归属，绝不猜**。无法
         归属时返回 False 并记入 ``self.attribution``，绝不落到「最近一次动作」上。
         """
-        if event_type not in {"motion.done", "motion.aborted"}:
-            # 不是动作终态事实（如 motion.progress）：不归属、不留痕，交给调用方。
+        event_type = event.type
+        payload = dict(event.payload)
+        if event_type not in {BOARD_MOTION_DONE, BOARD_MOTION_ABORTED, BOARD_MOTION_PROGRESS}:
             return False
-        payload = dict(payload or {})
+
+        if event_type == BOARD_MOTION_PROGRESS:
+            move, _attribution = self._attribute(event_type, payload)
+            if move is None:
+                return False
+            progress = float(payload["p"])
+            with self._lock:
+                self.progress[move.task_id] = progress
+            return True
+
         move, attribution = self._attribute(event_type, payload)
         if move is None:
             return False
 
-        if event_type == "motion.done":
+        if event_type == BOARD_MOTION_DONE:
             self._stop_heartbeat(move.task_id)
             fact: dict[str, Any] = {
                 "task_id": move.task_id,
@@ -256,7 +274,7 @@ class SerialMotion:
             self._on_motion_event("motion.done", fact)
             return True
 
-        if event_type == "motion.aborted":
+        if event_type == BOARD_MOTION_ABORTED:
             self._stop_heartbeat(move.task_id)
             reason = _abort_reason(payload.get("reason"))
             fact = {
@@ -274,12 +292,12 @@ class SerialMotion:
 
     def _attribute(self, event_type: str, payload: Mapping[str, Any]) -> tuple[_ActiveMove | None, str]:
         """决定这条板侧事实属于哪个动作回合；无法决定时返回 ``(None, 原因)``。"""
-        claimed = _claimed_request_id(payload)
+        claimed = _claimed_command_id(payload)
         if claimed is None:
-            # v3 起动作事实必须带 id。没有 id 只可能来自串口终端手工敲的命令，
+            # v4 起自动命令的动作事实必须带 command_id。没有 id 只可能来自串口终端手工敲的命令，
             # 或来自刷漏的固件——两种都不属于本进程发出的任何回合。
             self._note(event_type, None, "unlabelled")
-            log.warning("板侧 %s 没有请求 id（线协议 v3 起必须带），已丢弃", event_type)
+            log.warning("板侧 %s 没有 command_id，无法归属任何任务，已丢弃", event_type)
             return None, "unlabelled"
 
         with self._lock:
@@ -446,13 +464,13 @@ class SerialMotion:
             log.warning("发送 motion.plan 失败 %s", move.task_id, exc_info=True)
 
 
-def _claimed_request_id(payload: Mapping[str, Any]) -> int | None:
-    """板侧回填的请求 id。
+def _claimed_command_id(payload: Mapping[str, Any]) -> int | None:
+    """板侧回填的发起命令 id。
 
     ``bool`` 必须排除（``True == 1`` 会匹配到 id=1 的动作）；非整数（如 ``2.0``）
     一律当作「没有 id」，因为它的来源不可信。
     """
-    raw = payload.get("id")
+    raw = payload.get("command_id")
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     return raw

@@ -8,7 +8,7 @@
     B 启动 → ``_active`` 里还有 A，``moves[-1]`` 是 B
     A 的 ``motion.done`` 晚到 → 被记到 B 上 → B 以 ``completed`` 收尾（**假成功**）
 
-修复后的规则（线协议 v3）：动作事实**必须**回带发起它的命令 id，host **只按 id
+修复后的规则（线协议 v4）：自动动作事实回带发起它的命令 ``command_id``，host **只按 id
 归属**，绝不按「最近一次动作」猜。本文件逐条锁住这个规则，包括「无法归属时必须
 丢弃」这一条——它的价值在于**少记**一条事实，而不是记错一条事实。
 
@@ -23,8 +23,14 @@ from __future__ import annotations
 import pytest
 
 from robotd.core.errors import ErrorCode, RobotdError
+from robotd.device.board_protocol import parse_board_event
 from robotd.device.motion import SerialMotion
+from robotd.interfaces.ports import BoardEvent
 from tests.helpers import ScriptedBoard
+
+
+def board_event(event_type: str, **payload):
+    return parse_board_event({"ev": event_type, **payload})
 
 
 def make_motion(board: ScriptedBoard) -> tuple[SerialMotion, list[dict]]:
@@ -65,7 +71,10 @@ def test_late_done_of_abandoned_round_never_lands_on_the_running_one():
         motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
 
         # A 的 motion.done 晚到（板侧其实跑完了）
-        assert motion.handle_board_event("motion.done", {"id": request_id_a, "steps": 2400}) is True
+        assert (
+            motion.handle_board_event(board_event("board.motion.done", command_id=request_id_a, steps=2400))
+            is True
+        )
 
         assert [fact["task_id"] for fact in facts] == ["A"], "事实只能落在它自己的回合上"
         assert facts[0]["attribution"] == "late"
@@ -73,7 +82,9 @@ def test_late_done_of_abandoned_round_never_lands_on_the_running_one():
 
         # B 仍在进行：它自己的终点事实才收尾
         assert (
-            motion.handle_board_event("motion.done", {"id": request_id_of(motion, "B"), "steps": 2400})
+            motion.handle_board_event(
+                board_event("board.motion.done", command_id=request_id_of(motion, "B"), steps=2400)
+            )
             is True
         )
         assert [(fact["task_id"], fact["attribution"]) for fact in facts] == [
@@ -97,8 +108,30 @@ def test_abort_of_abandoned_round_does_not_interrupt_the_running_one():
         board.move_error = None
         motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
 
-        assert motion.handle_board_event("motion.aborted", {"id": request_id_a, "reason": "watchdog"}) is True
+        assert (
+            motion.handle_board_event(
+                board_event("board.motion.aborted", command_id=request_id_a, reason="watchdog")
+            )
+            is True
+        )
         assert [(fact["task_id"], fact["reason"]) for fact in facts] == [("A", "board_abort")]
+    finally:
+        motion.close()
+
+
+def test_progress_is_attributed_to_its_command_and_stays_diagnostic():
+    board = ScriptedBoard()
+    motion, facts = make_motion(board)
+    try:
+        motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
+        assert (
+            motion.handle_board_event(
+                board_event("board.motion.progress", command_id=request_id_of(motion, "B"), p=0.4)
+            )
+            is True
+        )
+        assert motion.progress == {"B": 0.4}
+        assert facts == [], "开放环 progress 不得冒充动作终态或物理完成"
     finally:
         motion.close()
 
@@ -107,7 +140,7 @@ def test_abort_of_abandoned_round_does_not_interrupt_the_running_one():
 def test_unlabelled_fact_is_always_dropped_even_with_one_running_round():
     """没有 id 就是违约：哪怕只有一个回合在跑，也不许推断归属。
 
-    修复前这里会稳定地记到「最近一次动作」上；v3 起这条退路整体删除——板子与 host
+    修复前这里会稳定地记到「最近一次动作」上；v4 起这条退路整体删除——板子与 host
     同仓同刷，缺 id 只可能是刷漏或人为在串口终端敲的命令，两种都不属于本进程的回合。
     """
     board = ScriptedBoard()
@@ -115,10 +148,10 @@ def test_unlabelled_fact_is_always_dropped_even_with_one_running_round():
     try:
         motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
 
-        assert motion.handle_board_event("motion.done", {"steps": 2400}) is False
+        assert motion.handle_board_event(board_event("board.motion.done", steps=2400)) is False
         assert facts == []
         assert motion.attribution[-1] == {
-            "event": "motion.done",
+            "event": "board.motion.done",
             "id": None,
             "attribution": "unlabelled",
             "task_id": None,
@@ -136,7 +169,7 @@ def test_unlabelled_fact_after_terminal_is_also_dropped():
         motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
         motion.cancel("A")
 
-        assert motion.handle_board_event("motion.done", {"steps": 2400}) is False
+        assert motion.handle_board_event(board_event("board.motion.done", steps=2400)) is False
         assert facts == []
         assert motion.attribution[-1]["attribution"] == "unlabelled"
     finally:
@@ -150,7 +183,9 @@ def test_fact_with_unknown_id_is_dropped_even_with_a_running_round():
     try:
         motion.start(task_id="B", episode_id="ep-B", distance_m=0.3)
 
-        assert motion.handle_board_event("motion.done", {"id": 9999, "steps": 2400}) is False
+        assert (
+            motion.handle_board_event(board_event("board.motion.done", command_id=9999, steps=2400)) is False
+        )
         assert facts == []
         assert motion.attribution[-1]["attribution"] == "unknown_id"
     finally:
@@ -164,8 +199,14 @@ def test_bool_and_float_ids_are_not_treated_as_request_ids():
     try:
         motion.start(task_id="A", episode_id="ep-A", distance_m=0.3)
 
-        assert motion.handle_board_event("motion.done", {"id": True, "steps": 2400}) is False
-        assert motion.handle_board_event("motion.done", {"id": 2.0, "steps": 2400}) is False
+        assert (
+            motion.handle_board_event(BoardEvent("board.motion.done", {"command_id": True, "steps": 2400}))
+            is False
+        )
+        assert (
+            motion.handle_board_event(BoardEvent("board.motion.done", {"command_id": 2.0, "steps": 2400}))
+            is False
+        )
         assert facts == []
     finally:
         motion.close()

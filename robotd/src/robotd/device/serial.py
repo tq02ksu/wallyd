@@ -5,7 +5,7 @@
     命令    {"id":7,"op":"move","args":{"left":2400,"right":2400,"speed":0.15}}
     应答    {"id":7,"ok":true,"data":{...}}
     失败    {"id":7,"ok":false,"err":{"code":"E_BUSY","msg":"..."}}
-    推送    {"ev":"motion.done","steps":2400,"ts":123456}
+    推送    {"ev":"board.motion.done","command_id":7,"steps":2400}
     stop    {"op":"stop"}            ← 无 id：契约规定的最高优先级命令
 
 纪律：
@@ -15,8 +15,9 @@
 - **单位换算不在本模块猜**：本模块只发调用方给的板侧参数；用户意图到步数的换算属于
   ``robotd.device.motion.SerialMotion``。
 - **不做重发**：物理动作超时只报超时，不自动重发。
-- 读线程只做两件事：把带 id 的应答交回等待者、把板侧推送转交事件处理器。它不修改
-  任何 RobotState/RobotTask/ActionEpisode。
+- 读线程只做两件事：把带 id 的应答交回等待者、把通过 ``contracts/board-wire.json``
+  校验的板侧事实转交事件处理器。它不修改任何 RobotState/RobotTask/ActionEpisode，
+  也不把 ``board.*`` 当成公开事件。
 """
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ import time
 from typing import Any, Callable, Protocol
 
 from ..core.errors import ErrorCode, RobotdError
+from ..interfaces.ports import BoardLinkLost, BoardObservation
+from .board_protocol import BoardProtocolError, parse_board_event
 
 log = logging.getLogger("robotd.device.serial")
 
-EventHandler = Callable[[str, dict[str, Any]], None]
+EventHandler = Callable[[BoardObservation], None]
 
 
 class SerialPortLike(Protocol):
@@ -320,16 +323,19 @@ class SerialBoard:
         waiter.event.set()
 
     def _emit_push(self, message: dict[str, Any]) -> None:
-        event_type = str(message["ev"])
-        payload = {k: v for k, v in message.items() if k != "ev"}
+        try:
+            fact = parse_board_event(message)
+        except BoardProtocolError as exc:
+            log.warning("板侧事件违反 wire contract（已丢弃）：%s", exc)
+            return
         handler = self._on_event
         if handler is None:
-            log.debug("板侧推送 %s 没有接收者（已丢弃）", event_type)
+            log.debug("板侧推送 %s 没有接收者（已丢弃）", fact.type)
             return
         try:
-            handler(event_type, payload)
+            handler(fact)
         except Exception:  # noqa: BLE001 - 推送处理失败不能杀死读线程
-            log.warning("处理板侧推送 %s 失败", event_type, exc_info=True)
+            log.warning("处理板侧推送 %s 失败", fact.type, exc_info=True)
 
     def _mark_lost(self, reason: str) -> None:
         """链路丢失只报一次：失败所有等待者，再上抛 ``device.lost``。"""
@@ -346,6 +352,6 @@ class SerialBoard:
         handler = self._on_event
         if handler is not None:
             try:
-                handler("device.lost", {"device": "esp32", "reason": "device_lost"})
+                handler(BoardLinkLost(reason=reason))
             except Exception:  # noqa: BLE001
                 log.warning("上报 device.lost 失败", exc_info=True)

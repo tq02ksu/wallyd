@@ -19,6 +19,7 @@ from robotd.config import Config
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.core.state import BASE_MOTION
 from robotd.core.types import TaskState
+from robotd.device.board_protocol import board_event_types
 from robotd.device.sim import SimBoard
 from robotd.safety.causes import StopCause
 from tests.helpers import FakeBoard, FakeClock
@@ -42,7 +43,11 @@ class _BlockingStopBoard:
     def request(self, op: str, args: dict[str, Any] | None = None, timeout_ms: int = 500) -> Any:
         self.calls.append(op)
         if op == "hello":
-            return {"fw": "sim-blocking-stop", "proto": PROTO_VERSION}
+            return {
+                "fw": "sim-blocking-stop",
+                "proto": PROTO_VERSION,
+                "events": sorted(board_event_types()),
+            }
         raise AssertionError(f"unexpected request op={op}")
 
     def notify(self, op: str, args: dict[str, Any] | None = None) -> None:

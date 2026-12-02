@@ -47,8 +47,8 @@ def _valid_event_type(name: str) -> bool:
     return bool(head and tail) and all(ch.islower() or ch.isdigit() or ch in "._" for ch in name)
 
 
-def _require_registered_event(name: str) -> None:
-    """形状 + 登记双重校验。两项都在分配序号之前完成。
+def _require_event_contract(name: str, payload: Mapping[str, Any] | None = None) -> None:
+    """形状 + 登记 + 必填字段校验。全部在分配序号之前完成。
 
     形状校验挡不住拼写错误（``device.recoverd`` 完全合法）；登记表才是判据。
     拒绝路径照抄 #17 的规则：这条事件「没发生过」——不消耗序号、不进日志、
@@ -58,6 +58,14 @@ def _require_registered_event(name: str) -> None:
         raise EventContractError(ErrorCode.VALIDATION, f"事件名不合规：{name!r}")
     if not load_event_registry().allows(name):
         raise EventContractError(ErrorCode.VALIDATION, f"事件类型未登记：{name!r}")
+    if payload is not None:
+        required = load_event_registry().required_fields.get(name, frozenset())
+        missing = sorted(field for field in required if payload.get(field) is None)
+        if missing:
+            raise EventContractError(
+                ErrorCode.VALIDATION,
+                f"事件 {name} 缺必填 payload 字段：{missing}",
+            )
 
 
 def matches_filter(filters: Iterable[str], event_type: str) -> bool:
@@ -153,12 +161,13 @@ class EventKernel:
         不消耗序号、不发事件、副本丢弃。``plan`` 抛错时同样什么都不留。
         """
         with self._lock:
-            _require_registered_event(event_type)
+            _require_event_contract(event_type)
             staged = self.state._stage()
             payload = plan(staged)
             if payload is None:
                 return None
             clean = scrub_payload(payload)
+            _require_event_contract(event_type, clean)
             return self._publish_locked(event_type, clean, staged=staged)
 
     def read(self, fn: Callable[[RobotStateStore], T]) -> T:
@@ -196,8 +205,9 @@ class EventKernel:
         副本扔掉，``seq`` 不消耗，日志不追加。``pending`` 坐落在工作副本里，
         ``snapshot()`` / ``resume()`` / 订阅者从结构上就读不到它。
         """
-        _require_registered_event(event_type)
+        _require_event_contract(event_type)
         clean = scrub_payload(payload)
+        _require_event_contract(event_type, clean)
 
         staged = self.state._stage()
         try:
@@ -228,7 +238,7 @@ class EventKernel:
         """提交一条事件：状态 → 序号 → 保留日志 → 分发。"""
         # 校验必须在 ``state._publish`` 与 ``_seq += 1`` 之前：直接调用本方法
         # （内部发布口）同样不能把未登记事件写进状态或日志。
-        _require_registered_event(event_type)
+        _require_event_contract(event_type, payload)
         if staged is not None:
             # 状态只在发布这一刻生效
             self.state._publish(staged)

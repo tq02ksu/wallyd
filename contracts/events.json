@@ -315,11 +315,9 @@
       "category": "device",
       "payload": {
         "device": {"type": "string", "required": true},
-        "firmware": {"type": "string", "required": false},
-        "pose_valid": {"type": "boolean", "required": true},
-        "odometry_reset": {"type": "boolean", "required": true}
+        "firmware": {"type": "string", "required": false}
       },
-      "notes": "板复位会清零板侧步数：必须作废 pose 与里程，并终止相关任务，不自动续跑。"
+      "notes": "板复位会清零板侧步数：内核必须作废 pose 与里程，并终止相关任务，不自动续跑。pose_valid/odometry_reset 是 host 的归并结果，不是板侧输入；不得放进 payload 冒充事实。"
     },
     {
       "type": "device.changed",

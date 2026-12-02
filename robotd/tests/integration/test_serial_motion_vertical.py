@@ -73,7 +73,7 @@ def wait_until(predicate: Callable[[], bool], timeout: float = 3.0) -> None:
 
 def push_motion(board: ScriptedBoard, event: str, **payload: Any) -> None:
     """扮演 FW ``poc-2.2`` 起的板侧：动作事实带回发起该动作的命令 id。"""
-    board.push(event, {"id": board.last_request_id("move"), **payload})
+    board.push(event, {"command_id": board.last_request_id("move"), **payload})
 
 
 def test_distance_is_converted_to_steps_and_done_keeps_goal_unknown():
@@ -85,7 +85,7 @@ def test_distance_is_converted_to_steps_and_done_keeps_goal_unknown():
     assert move == {"left": 2400, "right": 2400, "speed": 0.15}
     wait_until(lambda: any(op == "velocity" for op, _ in board.motion_frames()))
 
-    push_motion(board, "motion.done", steps=2400, ts=123)
+    push_motion(board, "board.motion.done", steps=2400)
     wait_until(lambda: _h_task_get(_task_ctx(app, task_id))["state"] == "completed")
 
     public = _h_task_get(_task_ctx(app, task_id))
@@ -154,14 +154,14 @@ def test_stop_mid_motion_stops_heartbeat_and_repeated_stop_is_idempotent():
     # 晚到事实带 id → 只落回**它自己的**已终结回合：进日志、由 first_terminal_wins
     # 忽略，不改终态。
     seq = app.kernel.last_seq
-    push_motion(board, "motion.done", steps=2400)
+    push_motion(board, "board.motion.done", steps=2400)
     assert app.kernel.last_seq == seq + 1
     assert _h_task_get(_task_ctx(app, task_id)) == public
 
     # 晚到事实**没有** id（FW < poc-2.2）→ 没有进行中的回合可匹配，一律丢弃：
     # 宁可少记一条事实，也不能按「最近一次动作」把它记到别的任务上（GH-98）。
     seq = app.kernel.last_seq
-    board.push("motion.done", {"steps": 2400})
+    board.push("board.motion.done", {"steps": 2400})
     assert app.kernel.last_seq == seq, "无 id 的晚到事实不得被猜成任何回合"
     assert _h_task_get(_task_ctx(app, task_id)) == public
 
@@ -248,7 +248,7 @@ def test_board_abort_enters_task_executive_not_device_terminal():
     app, board = make_app()
     task_id = submit_move(app)
 
-    push_motion(board, "motion.aborted", reason="watchdog", hb_age_ms=300)
+    push_motion(board, "board.motion.aborted", reason="watchdog", hb_age_ms=300)
     wait_until(lambda: _h_task_get(_task_ctx(app, task_id))["state"] == "cancelled")
 
     public = _h_task_get(_task_ctx(app, task_id))

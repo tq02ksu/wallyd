@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(ROOT, "src", "lib"))
 from pyshim.serial import Serial  # noqa: E402
 
 DEFAULT_PORT = "/dev/cu.usbserial-A5069RR4"
-DEFAULT_PROTO = 3
+DEFAULT_PROTO = 4
 
 
 def stamp() -> str:

@@ -49,9 +49,6 @@ PASS_THROUGH = {
     ),
     ("core/kernel.py", "EventKernel._emit_locked"): "入口已校验，原样转给 _publish_locked",
     ("app.py", "App._audio_emit"): "语音运行时注入的转发器；_audio_emit 的调用点由本测试枚举",
-    ("safety/stop.py", "StopCoordinator.handle_board_event"): (
-        "板侧适配注入的转发器；SimBoard 的上报由本测试枚举，最终仍由内核拒绝"
-    ),
 }
 
 
@@ -223,6 +220,7 @@ def test_registry_boundary_semantics():
     assert registry.debug == frozenset({"board.log", "board.tx", "board.rx"})
     assert registry.allows("board.log")
     assert not registry.allows("board.anything")
+    assert registry.required_fields["device.reset"] == frozenset({"device"})
 
 
 # ---------------------------------------------------------------- 判据 2：源码枚举

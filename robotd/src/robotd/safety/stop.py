@@ -209,9 +209,20 @@ class StopCoordinator:
         self._tasks.clear_pause_timer(task_id)
         return self._tasks.finish(task_id, TaskState.CANCELLED, reason="requested")
 
-    # ------------------------------------------------------------ 板侧上报
-    def handle_board_event(self, event_type: str, payload: dict[str, Any]) -> None:
-        """板侧上报的统一入口：停止类进安全编排，其余照常归并。"""
+    # ------------------------------------------------------------ 板侧/仿真事实
+    def handle_board_link_lost(self, reason: str) -> None:
+        """串口/链路掉线是 host 观察，不伪装成板侧 wire event。"""
+        self._kernel.emit("device.lost", {"device": "esp32", "reason": "device_lost"})
+        # 主机侧已经无法确认板侧是否停稳。这不是「已停稳」，也不是「失败」。
+        self.request_stop(
+            cause=StopCause.DEVICE_LOST,
+            notify_board=False,
+            state=StopState.UNKNOWN,
+            detail=f"板侧链路丢失（{reason}），无法确认机器人已停稳",
+        )
+
+    def handle_sim_safety_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        """仅仿真板使用的 host 语义注入口；真实串口路径不会调用这里。"""
         payload = dict(payload or {})
         if event_type == "safety.stopped" and str(payload.get("source") or "") == "board":
             # 板侧主动停机（看门狗/障碍物/越界等）。板侧已经停了，不能再发 stop；
@@ -246,21 +257,7 @@ class StopCoordinator:
                 return
             log.warning("板侧 safety.stop_requested 缺合法 cause：%r", cause_value)
             return
-
-        try:
-            self._kernel.emit(event_type, payload)
-        except Exception:  # noqa: BLE001
-            log.warning("板侧事件 %s 处理失败", event_type, exc_info=True)
-
-        if event_type == "device.lost" and str(payload.get("device")) == "esp32":
-            # 串口/链路掉线：主机侧已经无法确认板侧是否停稳。
-            # 这不是「已停稳」，也不是「失败」——按契约发 unknown/device_lost。
-            self.request_stop(
-                cause=StopCause.DEVICE_LOST,
-                notify_board=False,
-                state=StopState.UNKNOWN,
-                detail="板侧链路丢失，无法确认机器人已停稳",
-            )
+        log.warning("仿真板注入未支持的 safety 事件：%s", event_type)
 
     # ------------------------------------------------------------ 私有
     def _emit_stop_requested(

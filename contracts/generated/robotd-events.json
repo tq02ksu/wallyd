@@ -380,14 +380,10 @@
       "payload_ref": null,
       "payload_fields": [
         "device",
-        "firmware",
-        "pose_valid",
-        "odometry_reset"
+        "firmware"
       ],
       "required_fields": [
-        "device",
-        "pose_valid",
-        "odometry_reset"
+        "device"
       ]
     },
     {

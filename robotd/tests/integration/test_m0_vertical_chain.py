@@ -121,7 +121,7 @@ def push_motion(board: ScriptedBoard, event: str, **payload: Any) -> None:
     不带 id 的推送只能被「唯一进行中的回合」推断归属，两个回合交错时无法安全
     归属（GH-98）。测试替身必须和真固件一样把 id 带出来。
     """
-    board.push(event, {"id": board.last_request_id("move"), **payload})
+    board.push(event, {"command_id": board.last_request_id("move"), **payload})
 
 
 def assert_no_new_motion_frames(board: ScriptedBoard, *, settle: float = 0.2) -> None:
@@ -171,7 +171,7 @@ def test_submit_task_move_distance_runs_the_whole_chain_without_goal_claim():
         wait_until(lambda: "velocity" in motion_ops(board))
 
         # --- 板侧事实：动作回合结束 ≠ 目标达成 -------------------------------- #
-        push_motion(board, "motion.done", steps=2400, ts=123)
+        push_motion(board, "board.motion.done", steps=2400)
         wait_until(lambda: _h_task_get(_task_ctx(app, task_id))["state"] == "completed")
 
         done = _h_task_get(_task_ctx(app, task_id))
@@ -192,7 +192,7 @@ def test_submit_task_move_distance_runs_the_whole_chain_without_goal_claim():
         # 终态之后心跳与板侧事实都不能再改写结果或继续落帧。
         assert_no_new_motion_frames(board)
         seq = app.kernel.last_seq
-        push_motion(board, "motion.done", steps=2400)
+        push_motion(board, "board.motion.done", steps=2400)
         assert app.kernel.last_seq == seq + 1, "晚到事实只进日志"
         assert _h_task_get(_task_ctx(app, task_id)) == done
     finally:
@@ -337,7 +337,7 @@ def test_stop_mid_motion_is_idempotent_and_freezes_motion_frames():
 
         # 晚到的 motion.done 只进日志，不改终态、不复活动作。
         seq = app.kernel.last_seq
-        push_motion(board, "motion.done", steps=2400)
+        push_motion(board, "board.motion.done", steps=2400)
         assert app.kernel.last_seq == seq + 1
         assert _h_task_get(_task_ctx(app, task_id)) == public
         assert_no_new_motion_frames(board)
@@ -414,7 +414,7 @@ def test_task_cancel_mid_motion_is_requested_not_safety_stop_and_freezes_frames(
         assert_no_new_motion_frames(board)
 
         seq = app.kernel.last_seq
-        push_motion(board, "motion.done", steps=2400)
+        push_motion(board, "board.motion.done", steps=2400)
         assert app.kernel.last_seq == seq + 1
         assert _h_task_get(_task_ctx(app, task_id)) == cancelled
     finally:
@@ -429,7 +429,7 @@ def test_board_abort_motion_fact_ends_the_episode_without_a_goal():
         task_id = submit_move(app)
         wait_until(lambda: "velocity" in motion_ops(board))
 
-        push_motion(board, "motion.aborted", reason="watchdog", hb_age_ms=300)
+        push_motion(board, "board.motion.aborted", reason="watchdog", hb_age_ms=300)
         wait_until(lambda: _h_task_get(_task_ctx(app, task_id))["state"] == "cancelled")
 
         public = _h_task_get(_task_ctx(app, task_id))
@@ -468,13 +468,13 @@ def _run_terminal_path(path: str) -> dict[str, Any]:
         task_id = submit_move(app)
         wait_until(lambda: "velocity" in motion_ops(board))
         if path == "done":
-            push_motion(board, "motion.done", steps=2400)
+            push_motion(board, "board.motion.done", steps=2400)
         elif path == "stop":
             app.safety.request_stop(cause=StopCause.USER_VOICE)
         elif path == "safety_word":
             feed(app, ev="safety_word", utterance_id="ear-ledger", text="停")
         elif path == "board_abort":
-            push_motion(board, "motion.aborted", reason="watchdog", hb_age_ms=300)
+            push_motion(board, "board.motion.aborted", reason="watchdog", hb_age_ms=300)
         elif path == "cancel":
             _h_task_cancel(_task_ctx(app, task_id, method="DELETE"))
         else:  # pragma: no cover - 参数错误在调用侧就暴露

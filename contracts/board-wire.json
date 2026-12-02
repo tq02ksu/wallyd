@@ -1,0 +1,76 @@
+{
+  "$comment": "USB CDC JSON-Lines 的板侧私有事件契约。这些名字只存在于 firmware 与 robotd Device Adapter 之间，不是 robotd 公开事件；host 必须在适配器内校验并映射，禁止直接交给 kernel.emit。hello.events 必须与本文件的事件集合精确一致。",
+  "version": 1,
+  "protocol": 4,
+  "transport": "usb-cdc-jsonl",
+  "frame_forms": {
+    "request": "request has id + op; reply echoes the same id",
+    "reply": "id + ok=true,data OR id + ok=false,err",
+    "event": "ev names a board.* fact; no reply id is used"
+  },
+  "events": [
+    {
+      "type": "board.boot",
+      "fields": {
+        "fw": {"type": "string", "required": true},
+        "drive_motors": {"type": "boolean", "required": true},
+        "steps_per_m": {"type": "number", "required": true},
+        "wheelbase_mm": {"type": "number", "required": true},
+        "calib_source": {"type": "string", "required": true}
+      }
+    },
+    {
+      "type": "board.ena.changed",
+      "fields": {
+        "state": {"type": "string", "required": true, "enum": ["engaged", "released"]},
+        "why": {"type": "string", "required": false}
+      }
+    },
+    {
+      "type": "board.ena.release_scheduled",
+      "fields": {
+        "in_ms": {"type": "integer", "required": true, "minimum": 0},
+        "why": {"type": "string", "required": false}
+      }
+    },
+    {
+      "type": "board.motion.progress",
+      "fields": {
+        "command_id": {
+          "type": "integer",
+          "required": false,
+          "notes": "发起动作的命令 id。自动命令必须回填；只有串口终端手工发的无 id 命令才省略，host 会按 unlabelled 丢弃。"
+        },
+        "p": {"type": "number", "required": true, "minimum": 0, "maximum": 1}
+      }
+    },
+    {
+      "type": "board.motion.done",
+      "fields": {
+        "command_id": {
+          "type": "integer",
+          "required": false,
+          "notes": "发起动作的命令 id。自动命令必须回填；无 id 事实不得归到任何 RobotTask。"
+        },
+        "steps": {"type": "integer", "required": true}
+      }
+    },
+    {
+      "type": "board.motion.aborted",
+      "fields": {
+        "command_id": {
+          "type": "integer",
+          "required": false,
+          "notes": "发起动作的命令 id；无 id 事实不得归到任何 RobotTask。"
+        },
+        "reason": {"type": "string", "required": true},
+        "hb_age_ms": {"type": "integer", "required": false, "minimum": 0}
+      }
+    }
+  ],
+  "notes": [
+    "board.* 是 wire namespace，不进入 contracts/events.json 的 robotd 公开事件面。",
+    "robotd 的 public event required_fields 由 public registry 校验；板侧 payload 由本文件校验。两者只在 Device Adapter 内单向相遇。",
+    "板侧、host 同仓同刷且 hello 精确匹配 protocol/events；未知事件、未知字段、缺失必填字段都整条丢弃并记录，不推断兼容。"
+  ]
+}
