@@ -3,7 +3,7 @@ title: Device Protocol
 type: project
 status: current
 verified:
-  against: cd305f6684ee96b32a6148593bef384b77feac8d
+  against: 3846ac3df04d2a23290dd6c5ade56a67435e2870
   at: 2026-12-02
 ---
 
