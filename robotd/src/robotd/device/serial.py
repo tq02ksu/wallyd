@@ -68,7 +68,12 @@ def _describe_open_error(exc: BaseException) -> str:
     return text or type(exc).__name__
 
 
-def _open_pyserial(port: str, baud: int, timeout_s: float) -> SerialPortLike:
+def _open_pyserial(
+    port: str,
+    baud: int,
+    timeout_s: float,
+    boot_wait_s: float = 2.0,
+) -> SerialPortLike:
     try:
         import serial  # type: ignore[import-not-found]
     except ImportError as exc:  # pragma: no cover - 依赖存在时不会走到
@@ -78,7 +83,36 @@ def _open_pyserial(port: str, baud: int, timeout_s: float) -> SerialPortLike:
             {"port": port},
         ) from exc
     # 写必须短而有界：stop 的 revoke 与最后一帧写共用 gate，不能容忍长阻塞写。
-    return serial.Serial(port=port, baudrate=int(baud), timeout=float(timeout_s), write_timeout=0.2)
+    ser = serial.Serial(
+        port=port,
+        baudrate=int(baud),
+        timeout=float(timeout_s),
+        write_timeout=0.2,
+    )
+    # 本板 DTR/RTS 经三极管接 EN/IO0：任一为高都会把 ESP32 按在复位/下载态。
+    # pyserial 打开后默认可能置位，必须显式拉低；这与刷写工具使用的 pyshim 口径一致。
+    # 不拉低的表现：hello 超时、板侧固件根本没运行、ENA 悬空导致电机保持电流。
+    try:
+        ser.dtr = False
+        ser.rts = False
+    except (AttributeError, OSError):  # 某些平台/驱动不暴露这两条控制线
+        log.warning("串口 %s 不支持显式拉低 DTR/RTS，板子可能停在复位态", port)
+    # 拉低 DTR/RTS 会把板子从复位态放出来，但 bootloader + MicroPython 启动要 ~1s。
+    # hello 若在这之前发出去会被 bootloader 丢掉，表现为“板子明明活着却 hello 超时”。
+    # 读到 boot 行就提前返回；板子本来就在跑时最多等 boot_wait_s。
+    if boot_wait_s > 0:
+        deadline = time.monotonic() + boot_wait_s
+        while time.monotonic() < deadline:
+            line = ser.readline()
+            if not line:
+                continue
+            if b"Robot Server v2" in line or b'"ev": "boot"' in line:
+                break
+        try:
+            ser.reset_input_buffer()
+        except (AttributeError, OSError):
+            pass
+    return ser
 
 
 def _map_board_code(raw: Any) -> ErrorCode:
