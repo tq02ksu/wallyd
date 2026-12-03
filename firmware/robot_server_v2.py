@@ -40,7 +40,7 @@ from machine import Pin
 import neopixel
 
 PROTO = 3
-FW = "poc-2.3"
+FW = "poc-2.4"
 
 DRIVE_MOTORS = True           # 2026-10-05：左驱已接、开始单电机台面测试（右驱未到货）
 # ⚠️ 本批 TB6600 的输入光耦：**只有"高阻（悬空）"才是可靠的"关"**，拉到 3.3V 仍部分导通。
@@ -93,6 +93,10 @@ ENA_RELEASED_LEVEL = 0        # 脱机 = 输出低电平（拉低到 GND = 光�
 ENA_SETTLE_MS = 20        # 使能后等多久再发第一个脉冲（光耦 + 驱动器建立）
 ENA_HOLD_MS = 200         # 脉冲发完后再保持多久才脱机（立刻脱机会顿挫/丢步）
 RELEASE_ON_WATCHDOG = True  # 看门狗急停后是否脱机：平地 True（省电不发热）；坡道保位改 False
+ENA_RELEASE_ON_BOOT = True  # 启动完成立即脱机（GH-110）：不等 ENAGED_MAX_MS，也不等 host 指令。
+                            # 代价：上电/复位后没有保持力矩，车可被推动（无编码器 → 位姿会变）。
+                            # 需要“上电即保持”的场地把它设为 False。bootloader/掉电期间引脚仍是
+                            # 高阻 = 使能，固件修不了；要消除那段窗口需要 ENA 下拉或 12V 联动。
 DRIVERS_PRESENT = ("L", "R")  # 2026-10-09：右驱 TB6600 已接上，两驱都进 ENA 状态机
                               # ⚠ 这个元组是 ENA 的唯一开关：不在里面的驱动器，固件**从不碰**它的
                               # ENA 引脚 → 引脚停在上电默认的**高阻/悬空**，而本批板实测「悬空 = 使能」
@@ -109,15 +113,28 @@ if DRIVE_MOTORS:
     if "R" in DRIVERS_PRESENT:
         pin_step_r = Pin(PIN_R[0], Pin.IN)
         pin_dir_r = Pin(PIN_R[1], Pin.IN)
+def ena_init_pin(pin_no):
+    """上电第一刻的 ENA 状态。
+
+    旧实现先把引脚设成 ``Pin.IN``（高阻=使能），等到脚本末尾才拉低脱机；这段窗口
+    是固件自己制造的“先使能”。``ENA_RELEASE_ON_BOOT`` 为真时，直接从第一条指令
+    就是输出低，不存在这个窗口。
+    """
+    if ENA_RELEASE_ON_BOOT:
+        return Pin(pin_no, Pin.OUT, value=ENA_RELEASED_LEVEL)
+    if ENA_ENGAGED_IS_FLOAT:
+        return Pin(pin_no, Pin.IN)
+    return Pin(pin_no, Pin.OUT, value=ENA_ENGAGED_LEVEL)
+
+
 if USE_ENA:
     if "L" in DRIVERS_PRESENT:
-        # 上电即"使能"：高阻 = 悬空（见 ENA_* 注释）；绝不能在启动时把它拉低/拉高
-        pin_ena_l = Pin(PIN_L[2], Pin.IN) if ENA_ENGAGED_IS_FLOAT else Pin(PIN_L[2], Pin.OUT, value=ENA_ENGAGED_LEVEL)
+        pin_ena_l = ena_init_pin(PIN_L[2])
     if "R" in DRIVERS_PRESENT:
-        pin_ena_r = Pin(PIN_R[2], Pin.IN) if ENA_ENGAGED_IS_FLOAT else Pin(PIN_R[2], Pin.OUT, value=ENA_ENGAGED_LEVEL)
+        pin_ena_r = ena_init_pin(PIN_R[2])
 
-# 上电即处于「使能/保持」——与「ENA 悬空 = 常使能」一致，且复位/挂死时车不会自由滑行
-_ena_state = "engaged"
+# 初始状态必须与引脚一致：boot 脱机时一开始就是 released，不能再假设 engaged。
+_ena_state = "released" if ENA_RELEASE_ON_BOOT else "engaged"
 _release_at = None
 _ena_since = time.ticks_ms()
 _last_activity = time.ticks_ms()
@@ -564,6 +581,8 @@ print("Robot Server v2 (POC) ready. drive_motors=%s proto=%d" % (DRIVE_MOTORS, P
 led(*LED_BOOT)
 event("boot", fw=FW, drive_motors=DRIVE_MOTORS,
       steps_per_m=STEPS_PER_M, wheelbase_mm=WHEEL_BASE_MM, calib_source=CALIB_SOURCE)
+if USE_ENA and ENA_RELEASE_ON_BOOT:
+    ena_set(False, "boot")
 
 while True:
     try:
