@@ -36,12 +36,28 @@ python3 eval/m0-real/probe_board.py hello
 ## 1. 标定（装车后先做，不通过就不测 #80）
 
 `steps_per_m` 决定 `distance_m` 的真实含义。当前板侧出厂默认是占位值
-`8000`（`calib_source: default`），**不能当成已标定**。标定方法：
+`8000`（`calib_source: default`），**不能当成已标定**，也不能假设它与实际轮组相符。
 
-1. 在安全场地画 1 m 参考线；
-2. 用低速走 1 m（`move_distance`，`speed_mps` 取能稳定起步的值），量实际位移；
-3. 按 `实际步数 / 实际米数` 修正 `steps_per_m`；
-4. 重新读回 `hello`，确认 `calib_source` 与是否持久化。
+> 🔴 **2026-12-03 台架实测：200 步 = 1 轮圈**（85 mm 轮径）。反算
+> `steps_per_m ≈ 749`，与板侧标称 `8000` **相差约 10.7 倍**。按 `8000` 发
+> `distance_m=0.3` 会下发 2400 步，物理上约 **3.2 m**，不是 30 cm。
+> 在完成下面的“步/圈”检查前，禁止发任何基于米制距离的动作。
+
+先做**步/圈**检查（台架或架空轮子）：
+
+```bash
+# 200 步；确认轮子是否正好一圈（用记号笔在轮上做标记）
+python3 eval/m0-real/probe_board.py move --steps 200 --speed 0.05 --allow-motion
+```
+
+得到 `steps_per_rev` 后：
+
+```text
+steps_per_m_actual = steps_per_rev / (π × 轮径_m)
+distance_m_test    = 目标米数 × steps_per_m_actual / hello.steps_per_m
+```
+
+再用低速走一次参考距离、用卷尺量，迭代 `distance_m_test`。
 
 板侧 `calib` op 支持 `persist: true`，但 robotd 目前没有公开的标定写入口
 （`CalibrationService` 报不可用）。设置/持久化的产品化见 #105；在它落地前，
@@ -50,6 +66,9 @@ python3 eval/m0-real/probe_board.py hello
 **未标定时不得把 30 cm 结果写成 PASS**：那只是“下发量正确”，不是“实走正确”。
 
 ## 2. #80 D1：30 ± 3 cm
+
+先按 §1 得到 `distance_m_test`；下面的 `0.0281` 只是 2026-12-03 台架
+（85 mm 轮、200 步/圈、标称 8000）的**观察值**，换轮组/拨码后必须重算：
 
 ```bash
 # 先确认链路与固件
@@ -60,12 +79,12 @@ cd robotd && uv run --locked --extra dev --extra serial \
   python -m robotd serve --serial-port /dev/cu.usbserial-A5069RR4 --http 8787
 ```
 
-另开一个终端：
+另开一个终端（`distance_m` 用 §1 算出的值，不是固定 0.3）：
 
 ```bash
 curl -s -X POST localhost:8787/v1/tasks \
   -H 'content-type: application/json' \
-  -d '{"action":"move_distance","distance_m":0.3,"speed_mps":0.15}'
+  -d '{"action":"move_distance","distance_m":0.0281,"speed_mps":0.03}'
 ```
 
 取证必须包含：
