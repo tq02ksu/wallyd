@@ -21,7 +21,7 @@ evidence_level: 手册
 - [ ] 卷尺（或地面标尺）、能录像的手机/相机、秒表。
 - [ ] 人工明确授权：上电、运动、拔串口、必要时刷固件。
 - [ ] `hello` 的 `proto` 与 `robotd` 的 `PROTO_VERSION` 相等（当前都是 `3`）；
-      `fw` 记录为 `poc-2.3`。
+      `fw` 记录为当前固件（≥ `poc-2.4`）。
 - [ ] 记录现场配置：串口设备、`steps_per_m`、`wheelbase_mm`、`calib_source`、
       `microsteps`、commit。**`steps_per_m` 是装车标定值，不是测试常数。**
 
