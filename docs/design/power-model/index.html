@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WALLY 供电与装配布局 · three.js</title>
+  <style>
+    :root {
+      --bg: #11151b;
+      --panel: rgba(18, 23, 31, 0.88);
+      --line: rgba(255, 255, 255, 0.12);
+      --text: #e8edf4;
+      --muted: #9aa7b8;
+      --accent: #5ad1c8;
+      --warn: #ffb45c;
+      --hot: #ff765f;
+      --cool: #65b6ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; overflow: hidden; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; }
+
+    .panel {
+      position: fixed; top: 18px; left: 18px; width: 336px; max-height: calc(100vh - 36px);
+      overflow: auto; background: var(--panel); backdrop-filter: blur(14px);
+      border: 1px solid var(--line); border-radius: 16px; padding: 16px 16px 14px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
+    }
+    .panel h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
+    .panel .sub { color: var(--muted); font-size: 11.5px; margin: 4px 0 14px; }
+    .section { margin-top: 14px; }
+    .section-title { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+      letter-spacing: .12em; margin-bottom: 8px; }
+    .steps { display: grid; gap: 6px; }
+    .step {
+      display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+      border: 1px solid var(--line); background: rgba(255,255,255,.035); color: var(--text);
+      border-radius: 10px; padding: 8px 10px; cursor: pointer; transition: .18s;
+    }
+    .step:hover { background: rgba(90,209,200,.10); border-color: rgba(90,209,200,.35); }
+    .step.active { background: rgba(90,209,200,.14); border-color: rgba(90,209,200,.6); }
+    .step .n { width: 20px; height: 20px; flex: 0 0 20px; border-radius: 50%;
+      display: grid; place-items: center; font-size: 10px; font-weight: 700;
+      background: rgba(255,255,255,.08); color: var(--muted); }
+    .step.active .n { background: var(--accent); color: #08211f; }
+    .step .t { font-size: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button.pill {
+      border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--text);
+      border-radius: 999px; padding: 7px 11px; cursor: pointer; font-size: 11.5px;
+    }
+    button.pill:hover { border-color: rgba(90,209,200,.5); }
+    button.pill.on { background: rgba(90,209,200,.16); border-color: rgba(90,209,200,.6); }
+    .notes { display: grid; gap: 8px; color: var(--muted); font-size: 11.5px; }
+    .note { border-left: 2px solid var(--line); padding-left: 9px; }
+    .note b { color: var(--text); font-weight: 600; }
+    .note.hot { border-color: var(--hot); }
+    .note.cool { border-color: var(--cool); }
+    .note.warn { border-color: var(--warn); }
+    .checklist { display: grid; gap: 5px; margin-top: 8px; }
+    .checklist label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; color: var(--muted); }
+    .checklist input { margin-top: 2px; accent-color: var(--accent); }
+    .checklist input:checked + span { color: var(--text); }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .legend i { display: inline-block; width: 18px; height: 3px; border-radius: 2px;
+      vertical-align: middle; margin-right: 5px; }
+
+    #hint {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      color: var(--muted); font-size: 11px; background: rgba(10,13,18,.72);
+      border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px;
+      white-space: nowrap; pointer-events: none;
+    }
+    #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .label {
+      position: absolute; transform: translate(-50%, -50%);
+      background: rgba(10, 13, 18, .82); border: 1px solid rgba(255,255,255,.14);
+      border-radius: 8px; padding: 5px 8px; color: var(--text); font-size: 11px;
+      line-height: 1.35; white-space: pre; box-shadow: 0 6px 18px rgba(0,0,0,.25);
+    }
+    .label small { color: var(--muted); font-size: 10px; }
+    @media (max-width: 780px) {
+      .panel { width: calc(100vw - 24px); left: 12px; top: 12px; max-height: 48vh; }
+      #hint { display: none; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="labels"></div>
+
+  <aside class="panel">
+    <h1>WALLY 供电与装配布局</h1>
+    <div class="sub">400×300 底盘 · 逆变器 10×10 · Mac mini 立式 · 双 TB6600S + ESP32 电子盒</div>
+
+    <div class="section">
+      <div class="section-title">装配步骤</div>
+      <div class="steps" id="steps"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="pill" id="play">▶ 播放装配</button>
+        <button class="pill" id="reset">重置</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">显示</div>
+      <div class="row">
+        <button class="pill on" id="toggle-air">散热气流</button>
+        <button class="pill" id="toggle-gap">安全间距</button>
+        <button class="pill on" id="toggle-labels">标签</button>
+        <button class="pill" id="toggle-rotate">自动旋转</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">布局要点</div>
+      <div class="notes">
+        <div class="note hot"><b>散热：</b>Mac mini 立式，底部散热面朝外、不要贴住电子盒；两只 TB6600S 紧贴铝制侧板，侧板兼作散热；12V 电源上方留空，逆变器顶部/后侧不遮挡。</div>
+        <div class="note cool"><b>稳定：</b>电池组最低最重；Mac mini 用支架立放；电子盒固定在底盘；线缆留服务环，避免拉拽设备或插头。</div>
+        <div class="note warn"><b>走线：</b>220V 沿后方；12V 从电源左侧出线到电子盒；电机线从盒侧/前侧引出；PUL/DIR/ENA 与电机线分开；ESP32 的 USB-C 沿前缘到 Mac mini。</div>
+        <div class="note"><b>接线：</b>220V 只进 Mac mini 与 12V 电源；两只 TB6600S 由 12V 供电（VCC/GND），电机 A+/A−/B+/B−；ESP32-S3 用 USB-C 连 Mac mini。</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">上电前检查</div>
+      <div class="checklist">
+        <label><input type="checkbox" /><span>逆变器进出风口无遮挡，电池组卡扣到位</span></label>
+        <label><input type="checkbox" /><span>Mac mini 立式支架固定，底部散热面不被电子盒挡住</span></label>
+        <label><input type="checkbox" /><span>两只 TB6600S 紧贴铝侧板固定、端子朝外</span></label>
+        <label><input type="checkbox" /><span>220V 插头插紧，线缆有服务环、不承重</span></label>
+        <label><input type="checkbox" /><span>12V 极性正确，电机/信号线分开，ESP32 USB-C 已连</span></label>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">线缆图例</div>
+      <div class="legend">
+        <span><i style="background:#111"></i>220V AC：逆变器 → Mac / 12V</span>
+        <span><i style="background:#d24b45"></i>12V DC：电源 → 双驱动器</span>
+        <span><i style="background:#4d8fe0"></i>信号：PUL / DIR / ENA</span>
+        <span><i style="background:#8b8f98"></i>电机：A+ / A− / B+ / B−</span>
+        <span><i style="background:#69c3ff"></i>USB-C：ESP32 → Mac mini</span>
+      </div>
+    </div>
+  </aside>
+
+  <div id="hint">拖拽旋转 · 滚轮缩放 · 右键平移</div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

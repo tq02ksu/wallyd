@@ -61,6 +61,7 @@
 - [硬件选型与采购方案](hardware-selection.md) - 候选器件、参考价与下单前核实要点
 - [电气系统架构](electrical-architecture.md) - 分层、功率树、电源域与 I/O 规划
 - [电源架构](power-architecture.md) - 12V 稳定电源 + 逆变器的取舍
+- [供电与装配布局三维预览](design/power-model/README.md) - 400×300 mm 底盘上的电池/逆变器、Mac mini 立式、铝制电子盒、双 TB6600S、ESP32 与走线的交互装配预览
 - [步进驱动接线与供电](stepper-wiring.md) - ESP32-S3 + TB6600 的接线与两态制
 - [接线端子与防呆规划](wiring-connectors.md) - 测试期与扩展期的端子规划
 
