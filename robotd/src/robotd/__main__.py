@@ -15,7 +15,7 @@ import sys
 import threading
 from typing import Sequence
 
-from . import __version__
+from . import PROTO_VERSION, __version__
 from .app import App, resolve_work_dir, setup_logging
 from .config import (
     DEFAULT_HTTP_PORT,
@@ -155,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "service": "robotd",
                     "implementation_version": __version__,
                     "contract_version": 1,
-                    "protocol": 2,
+                    "protocol": PROTO_VERSION,
                     "python": sys.version.split()[0],
                 },
                 ensure_ascii=False,

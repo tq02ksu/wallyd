@@ -111,23 +111,28 @@ def test_serial_hello_reads_steps_per_m_and_makes_link_ready():
     app.shutdown()
 
 
-def test_serial_hello_with_a_different_proto_version_refuses_to_start():
-    """两侧同仓同刷：板子回的协议版本与本机不等时，链路必须起不来，不能带着未知协议跑。"""
+def test_serial_hello_ignores_board_proto_string():
+    """单机单固件（#112）：板子回的协议字符串只是构建追溯，不再充当启动门禁。
 
-    class _OldProtoBoard(FakeBoard):
+    以前两侧比对 ``proto``，不等就 ``E_BOARD`` 起不来。现在没有任何运行时兼容
+    假设，主机不得因为一个追溯字段拒绝启动——也不得反过来假装握手成功。
+    """
+
+    class _OtherProtoBoard(FakeBoard):
         def request(self, op: str, args=None, timeout_ms: int = 500):
             self.calls.append((op, dict(args or {})))
             if op == "hello":
-                return {"fw": "poc-2.1", "proto": PROTO_VERSION - 1, "steps_per_m": 3200.0}
+                return {"fw": "poc-2.4", "proto": "unknown-build", "steps_per_m": 3200.0}
             raise AssertionError(f"unexpected op={op}")
 
     app = App(Config(sim=False, serial_port="/dev/fake-serial"), clock=FakeClock())
-    app.attach_serial_board(board=_OldProtoBoard())
-    with pytest.raises(RobotdError) as ei:
-        app.start()
-    assert ei.value.code is ErrorCode.BOARD
-    assert ei.value.details["board_proto"] == PROTO_VERSION - 1
-    assert ei.value.details["host_proto"] == PROTO_VERSION
+    app.attach_serial_board(board=_OtherProtoBoard())
+    app.start()
+
+    assert app.health()["esp32"] == "ready"
+    assert app.steps_per_m == 3200.0
+    # hello 不再带 proto 参数：不协商。
+    assert app.board.calls[0] == ("hello", {})
     app.shutdown()
 
 
