@@ -13,6 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..core.errors import ErrorCode, RobotdError
+from ..core.event_registry import load_event_registry
 from ..core.kernel import EventKernel
 from ..core.state import RobotStateStore
 from ..core.types import Exclusivity, RobotTask, TaskState
@@ -245,6 +246,13 @@ class StopCoordinator:
                 )
                 return
             log.warning("板侧 safety.stop_requested 缺合法 cause：%r", cause_value)
+            return
+
+        if not load_event_registry().allows(event_type):
+            # 板侧内部遥测（``ena.changed`` / ``ena.release_scheduled`` 等）不属于公开
+            # 事件面：不 emit、不登记、也不加 board→public 映射层（#104 / #112）。
+            # 丢弃必须留痕——现场要能用事件名对齐原始串口行，而不是「日志里没有」。
+            log.debug("板侧事件 %s 未登记公开契约，按 device=esp32 遥测忽略", event_type)
             return
 
         try:
