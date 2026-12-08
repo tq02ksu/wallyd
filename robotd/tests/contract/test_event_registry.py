@@ -50,7 +50,8 @@ PASS_THROUGH = {
     ("core/kernel.py", "EventKernel._emit_locked"): "入口已校验，原样转给 _publish_locked",
     ("app.py", "App._audio_emit"): "语音运行时注入的转发器；_audio_emit 的调用点由本测试枚举",
     ("safety/stop.py", "StopCoordinator.handle_board_event"): (
-        "板侧适配注入的转发器；SimBoard 的上报由本测试枚举，最终仍由内核拒绝"
+        "板侧适配注入的转发器；未登记名在入口按 device=esp32 遥测过滤（GH-104），"
+        "已登记名仍由内核做登记与归并校验"
     ),
 }
 
