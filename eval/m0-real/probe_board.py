@@ -34,7 +34,6 @@ sys.path.insert(0, os.path.join(ROOT, "src", "lib"))
 from pyshim.serial import Serial  # noqa: E402
 
 DEFAULT_PORT = "/dev/cu.usbserial-A5069RR4"
-DEFAULT_PROTO = 3
 
 
 def stamp() -> str:
@@ -84,15 +83,15 @@ def heartbeat_loop(ser: Serial, seconds: float) -> None:
         pump(ser, 0.2)
 
 
-def cmd_hello(ser: Serial, proto: int) -> None:
-    send(ser, {"id": 1, "op": "hello", "args": {"proto": proto}})
+def cmd_hello(ser: Serial) -> None:
+    send(ser, {"id": 1, "op": "hello", "args": {}})
     pump(ser, 1.0)
     send(ser, {"id": 2, "op": "status", "args": {}})
     pump(ser, 0.5)
 
 
-def cmd_move(ser: Serial, steps: int, speed: float, proto: int) -> None:
-    send(ser, {"id": 1, "op": "hello", "args": {"proto": proto}})
+def cmd_move(ser: Serial, steps: int, speed: float) -> None:
+    send(ser, {"id": 1, "op": "hello", "args": {}})
     pump(ser, 1.0)
     send(ser, {"id": 100, "op": "move", "args": {"left": steps, "right": steps, "speed": speed}})
     # eta 由速度与步数决定；多留 1s 收尾（含 ENA 释放）。
@@ -105,9 +104,9 @@ def cmd_move(ser: Serial, steps: int, speed: float, proto: int) -> None:
     pump(ser, 0.5)
 
 
-def cmd_watchdog(ser: Serial, steps: int, speed: float, proto: int) -> None:
+def cmd_watchdog(ser: Serial, steps: int, speed: float) -> None:
     """正常发几条心跳后静默，观察板侧看门狗是否停机。"""
-    send(ser, {"id": 1, "op": "hello", "args": {"proto": proto}})
+    send(ser, {"id": 1, "op": "hello", "args": {}})
     pump(ser, 1.0)
     send(ser, {"id": 100, "op": "move", "args": {"left": steps, "right": steps, "speed": speed}})
     pump(ser, 0.3)
@@ -124,7 +123,6 @@ def main() -> int:
     )
     parser.add_argument("command", choices=["hello", "move", "watchdog"])
     parser.add_argument("--port", default=DEFAULT_PORT)
-    parser.add_argument("--proto", type=int, default=DEFAULT_PROTO)
     parser.add_argument("--steps", type=int, default=200)
     parser.add_argument("--speed", type=float, default=0.05)
     parser.add_argument("--allow-motion", action="store_true", help="确认轮子悬空/场地安全，允许发 move")
@@ -137,11 +135,11 @@ def main() -> int:
     try:
         ser.reset_input_buffer()
         if args.command == "hello":
-            cmd_hello(ser, args.proto)
+            cmd_hello(ser)
         elif args.command == "move":
-            cmd_move(ser, args.steps, args.speed, args.proto)
+            cmd_move(ser, args.steps, args.speed)
         else:
-            cmd_watchdog(ser, args.steps, args.speed, args.proto)
+            cmd_watchdog(ser, args.steps, args.speed)
     finally:
         ser.close()
     return 0

@@ -8,7 +8,8 @@
      回填发起该动作的那条命令的 id：不这样做，host 只能按「最近一次动作」猜归属，
      两个动作回合交错时会把 A 的 `motion.done` 记到 B 上（假成功）。
      板子、固件、robotd 同仓、人工停机刷写，不做新旧兼容 ⇒ 推送帧加必填字段就是
-     一次升版：`PROTO 2 → 3`，`hello` 仍然精确相等，不一致直接 `E_FW`。
+     一次升版：`PROTO 2 → 3`。**单机单固件（GH-112）：`hello` 不再比对 `proto`、
+     不再返回 `E_FW`**，`PROTO` / `FW` 只作构建追溯。
   3. **心跳看门狗**：运动中 300ms 收不到 velocity/keepalive 就自主停机（安全兜底）。
 
 脱机 ENA（2026-10-05 起：**ENA 必接**）：
@@ -390,8 +391,8 @@ def handle_json(msg):
     args = msg.get("args") or {}
 
     if op == "hello":
-        if args.get("proto") != PROTO:
-            return err(mid, "E_FW", "proto mismatch: board=%d host=%s" % (PROTO, args.get("proto")))
+        # 单机单固件（GH-112）：握手不校验、不协商协议版本，也没有 E_FW 版本分支。
+        # ``proto`` / ``fw`` 只是构建追溯，host 读不读都不影响放行。
         return ok(mid, {"fw": FW, "proto": PROTO, "microsteps": MICROSTEPS,
                         "steps_per_m": STEPS_PER_M, "wheelbase_mm": WHEEL_BASE_MM,
                         "calib_source": CALIB_SOURCE,

@@ -242,6 +242,7 @@ class App:
             "service": self.info.name,
             "version": self.info.contract_version,
             "instance_id": self.instance_id,
+            # 线协议构建标识：只用于追溯「这一版 robotd 对着哪一版固件」，不参与握手或放行。
             "protocol": PROTO_VERSION,
             "transport": self.config.transport_kind,
             "esp32": self.state.esp32.value,
@@ -400,7 +401,7 @@ class App:
         # 先登记再握手：hello 失败时启动清理也必须关掉已打开的串口。
         self._register_component("board", self.board)
         try:
-            info = self.board.request("hello", {"proto": PROTO_VERSION}, timeout_ms=1500)
+            info = self.board.request("hello", {}, timeout_ms=1500)
         except Exception as exc:  # noqa: BLE001
             self.state._apply_link(DeviceStatus.LOST)
             raise RobotdError(
@@ -411,22 +412,9 @@ class App:
         firmware = None
         if isinstance(info, dict):
             firmware = info.get("fw")
-        # 两侧同仓发布、人工刷写，不做兼容：板子回的协议版本必须与本机**相等**。
-        # 板侧也有同样的门禁（`E_FW`），这里再查一次是因为不能靠对端自律——仿真板和
-        # 以后任何板侧实现都可能是自己写的，回什么都不奇怪。
-        board_proto = info.get("proto") if isinstance(info, dict) else None
-        if board_proto != PROTO_VERSION:
-            self.state._apply_link(DeviceStatus.LOST)
-            raise RobotdError(
-                ErrorCode.BOARD,
-                f"板侧线协议 {board_proto!r} 与本机 {PROTO_VERSION} 不一致：先刷板再起 robotd",
-                {
-                    "transport": self.config.transport_kind,
-                    "board_proto": board_proto,
-                    "host_proto": PROTO_VERSION,
-                    "firmware": firmware,
-                },
-            )
+        # 单机单固件（#112）：hello 不协商协议版本，也没有版本分支。板子回的
+        # ``proto`` 只是构建追溯，不参与启动放行——两侧同仓发布、人工刷写，
+        # 「host 比板新」不是本系统需要存活的状态。
         raw_steps = info.get("steps_per_m") if isinstance(info, dict) else None
         if raw_steps is not None or not self.config.sim:
             try:

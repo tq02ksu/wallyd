@@ -21,8 +21,9 @@ Key protocol properties:
 
 - one JSON object per line, with request IDs echoed by the board — in replies and
   in the motion facts derived from the command (see below);
-- a versioned `hello` handshake reporting firmware, capabilities, limits, and
-  calibration metadata;
+- a `hello` handshake reporting firmware, capabilities, limits, and calibration
+  metadata — **no protocol negotiation**: the build string it carries is for
+  traceability only and never gates startup (GH-112);
 - continuous `velocity` messages while motion is intended, with a board-side
   watchdog stop;
 - idempotent, preempting `stop` that remains available without the agent; a
@@ -59,11 +60,17 @@ manual attended operation: `firmware/upload_v2.py` writes the firmware over the
 raw REPL as `main.py`, and one serial port has exactly one owner, so flashing
 always stops robotd. There is no second board, no OTA, and no unattended
 rollout. **A host newer than the board (or the reverse) is not a state this
-system needs to survive** — the only way to reach it is to forget one side, and
-`hello` rejects it outright with `E_FW` on the board and `E_BOARD` on the host.
+system needs to survive**, and it is not a state the startup path can detect
+usefully: comparing version strings only tells you that someone forgot to flash,
+not whether the shapes actually match.
 
-So `hello` keeps exact equality on `proto`, and a fact without an id is a
-violation rather than a legacy shape. The receiver's rules:
+So there is no runtime protocol negotiation at all (GH-112). `hello` takes no
+version argument, the firmware does not reject a caller for its version, and
+robotd does not compare the `proto` string in the reply — `PROTO` / `FW` are
+build identifiers used for logs, `/v1/health`, and bug reports. One firmware,
+one event contract, one wire shape; the receiver degrades on *bad input*, not on
+a version number. A fact without an id is a violation rather than a legacy
+shape. The receiver's rules:
 
 - id matching a running round — attributed to it (`attribution: exact`);
 - id matching an already-finished round — attributed to *that* round and handed

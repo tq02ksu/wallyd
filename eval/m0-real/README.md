@@ -20,8 +20,8 @@ evidence_level: 手册
 - [ ] 轮子已装、车体有安全测试空间；不会从桌面跌落。
 - [ ] 卷尺（或地面标尺）、能录像的手机/相机、秒表。
 - [ ] 人工明确授权：上电、运动、拔串口、必要时刷固件。
-- [ ] `hello` 的 `proto` 与 `robotd` 的 `PROTO_VERSION` 相等（当前都是 `3`）；
-      `fw` 记录为当前固件（≥ `poc-2.4`）。
+- [ ] `hello` 回得来，且 `fw` 记录为当前固件（≥ `poc-2.4`）。`proto` 只是构建
+      追溯（GH-112 起不再与 `PROTO_VERSION` 比对，也不阻止启动）。
 - [ ] 记录现场配置：串口设备、`steps_per_m`、`wheelbase_mm`、`calib_source`、
       `microsteps`、commit。**`steps_per_m` 是装车标定值，不是测试常数。**
 

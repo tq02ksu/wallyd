@@ -18,8 +18,9 @@ __all__ = ["__version__", "PROTO_VERSION", "SERVICE_NAME", "CONTRACT_VERSION"]
 __version__ = "0.1.0"
 CONTRACT_VERSION = 1
 
-#: 板侧线协议版本（与 firmware/robot_server_v2.py 的 PROTO 一致）
-#: v3：动作事实必须回带发起它的命令 id。两侧同仓发布、人工刷写，不做兼容。
+#: 板侧线协议**构建标识**（与 firmware/robot_server_v2.py 的 PROTO 对齐同一版发布）。
+#: 单机单固件（GH-112）：它只用于日志 / health 追溯，**不参与 hello 协商、不做版本分支、
+#: 不充当启动门禁**。两侧同仓发布、人工刷写，不存在需要兼容的第二个版本。
 PROTO_VERSION = 3
 
 SERVICE_NAME = "robotd"
