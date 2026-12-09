@@ -337,7 +337,14 @@ class Motion:
         if self.hb_age() > HEARTBEAT_TIMEOUT_MS:
             rid = self.req_id                 # stop() 会清空，先取
             self.stop()
+            # 板侧自主停机是**安全事实**，不是动作事实：动作终态先记在它自己的回合上
+            # （id 仍是发起 move 的那条命令，不升级物理达成），随后补发已登记的
+            # safety.stopped，host 的 StopCoordinator 只认这条事件。不新增事件类型，
+            # 也不扩 motion.aborted 枚举；hb_age_ms 是看门狗诊断值（当前等于阈值），
+            # host 把它放进人读的 safety detail。
             event("motion.aborted", **fact_fields(rid, reason="watchdog", hb_age_ms=HEARTBEAT_TIMEOUT_MS))
+            event("safety.stopped", reason="watchdog", source="board",
+                  hb_age_ms=HEARTBEAT_TIMEOUT_MS)
             if RELEASE_ON_WATCHDOG:
                 ena_set(False, "watchdog")          # 平地：失联即脱机，省电不发热
             return

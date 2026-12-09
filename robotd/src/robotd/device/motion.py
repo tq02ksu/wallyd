@@ -312,6 +312,10 @@ class SerialMotion:
         if event_type == "motion.aborted":
             self._stop_heartbeat(move.task_id)
             reason = _abort_reason(payload.get("reason"))
+            # 板侧 ``hb_age_ms`` 是看门狗诊断值，不是动作契约字段：这里不把它复制进
+            # ``motion.aborted`` payload（枚举与形状都不扩）。同一次自主停机补发的
+            # ``safety.stopped`` 会带同一个诊断值，由 StopCoordinator 放进 safety
+            # detail（GH-108）；动作事实本身只表达「这一回合被板侧中止」。
             fact = {
                 "task_id": move.task_id,
                 "episode_id": move.episode_id,
@@ -567,6 +571,8 @@ def _reported_steps(raw: Any) -> int | None:
 def _abort_reason(raw: Any) -> str:
     value = str(raw or "internal")
     if value == "watchdog":
+        # 看门狗是**安全**事件（``safety.stopped{reason:"watchdog"}``）；动作事实只记
+        # 「被板侧中止」。用已登记的 board_abort，不扩 motion.aborted 枚举（GH-108）。
         return "board_abort"
     if value in {"stop", "board_abort", "link_lost", "timeout", "fault", "internal"}:
         return value
