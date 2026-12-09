@@ -2095,7 +2095,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "动作名（M0 为 `move_distance`），不是板侧 op 名。"
+            "description": "动作名（`move_distance` / `rotate`），不是板侧 op 名。"
           },
           "started_at": {
             "type": "integer",

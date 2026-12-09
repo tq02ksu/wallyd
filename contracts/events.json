@@ -176,7 +176,7 @@
       "payload": {
         "task_id": {"type": "string", "required": true},
         "episode_id": {"type": "string", "required": true, "notes": "被收尾的 ActionEpisode。"},
-        "action": {"type": "string", "required": true, "enum": ["move_distance"], "notes": "动作名，不是板侧 op 名。"},
+        "action": {"type": "string", "required": true, "enum": ["move_distance", "rotate"], "notes": "动作名，不是板侧 op 名。rotate 是 GH-114 的 typed 原地旋转。"},
         "evidence": {
           "type": "string",
           "required": true,
@@ -198,7 +198,7 @@
       "payload": {
         "task_id": {"type": "string", "required": true},
         "episode_id": {"type": "string", "required": true, "notes": "被中止的 ActionEpisode。"},
-        "action": {"type": "string", "required": true, "enum": ["move_distance"], "notes": "动作名，不是板侧 op 名。"},
+        "action": {"type": "string", "required": true, "enum": ["move_distance", "rotate"], "notes": "动作名，不是板侧 op 名。rotate 是 GH-114 的 typed 原地旋转。"},
         "reason": {
           "type": "string",
           "required": true,

@@ -105,6 +105,9 @@ class Config:
     #: M0 目标留约 3 倍余量；真实包线须由 #89/#80 的实测替换后再写进契约。
     max_move_distance_m: float = 1.0
     max_speed_mps: float = 0.5
+    #: 旋转的软件理智上限（弧度），**不是硬件能力上限**。默认 π 覆盖常见的
+    #: 90°/180° 转向，并拒绝需要先冻结物理约定才能执行的多义「转一圈」（GH-114）。
+    max_rotate_angle_rad: float = math.pi
 
     # --- 常听会话状态机（GH-9 / V06）---
     #: 两轮「听」之间的最小间隔（ms）。由 robotd 侧保证，避免把一口气切成两句；
@@ -155,6 +158,8 @@ class Config:
             raise ConfigError("max_move_distance_m", f"{self.max_move_distance_m} 必须为有限正数")
         if not math.isfinite(self.max_speed_mps) or self.max_speed_mps <= 0:
             raise ConfigError("max_speed_mps", f"{self.max_speed_mps} 必须为有限正数")
+        if not math.isfinite(self.max_rotate_angle_rad) or self.max_rotate_angle_rad <= 0:
+            raise ConfigError("max_rotate_angle_rad", f"{self.max_rotate_angle_rad} 必须为有限正数")
         if not (0 <= self.inter_utterance_ms <= 5000):
             raise ConfigError("inter_utterance_ms", f"{self.inter_utterance_ms} 超出 [0, 5000]")
         if not self.modeld_url.startswith(("http://", "https://")):
@@ -192,6 +197,7 @@ _ENV_MAP = {
     "ROBOTD_PAUSE_MAX_SECONDS": ("pause_max_seconds", "float"),
     "ROBOTD_MAX_MOVE_DISTANCE_M": ("max_move_distance_m", "float"),
     "ROBOTD_MAX_SPEED_MPS": ("max_speed_mps", "float"),
+    "ROBOTD_MAX_ROTATE_ANGLE_RAD": ("max_rotate_angle_rad", "float"),
 }
 
 _TRUE = {"1", "true", "yes", "on"}

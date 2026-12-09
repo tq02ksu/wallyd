@@ -95,6 +95,8 @@ class App:
         self.board_error: str | None = None
         #: 最近一次 hello 回读的 steps_per_m；串口 Motion 用它把米换成板侧步数。
         self._steps_per_m: float | None = None
+        #: 最近一次 hello 回读的 wheelbase_mm；串口 Motion 用它把角度换成板侧步数。
+        self._wheelbase_mm: float | None = None
         #: 当前 Motion 端口：--sim 用 FakeMotion，真机用 SerialMotion；都没有则为 None。
         self._motion_port: MotionEpisodePort | None = None
         self.serial_motion: SerialMotion | None = None
@@ -121,6 +123,7 @@ class App:
             MotionEnvelope(
                 max_distance_m=config.max_move_distance_m,
                 max_speed_mps=config.max_speed_mps,
+                max_rotate_angle_rad=config.max_rotate_angle_rad,
             )
         )
         self.tasks = TaskExecutive(
@@ -345,6 +348,7 @@ class App:
         self.serial_motion = SerialMotion(
             board,
             steps_per_m=lambda: self._steps_per_m,
+            wheelbase_mm=lambda: self._wheelbase_mm,
             heartbeat_hz=self.config.heartbeat_hz,
             board_reply_timeout_ms=self.config.board_reply_timeout_ms,
             emit=self.kernel.emit,
@@ -432,6 +436,23 @@ class App:
                     {"transport": self.config.transport_kind, "steps_per_m": raw_steps},
                 )
             self._steps_per_m = steps_per_m
+        raw_wheelbase = info.get("wheelbase_mm") if isinstance(info, dict) else None
+        if raw_wheelbase is not None:
+            try:
+                wheelbase_mm = float(raw_wheelbase)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "板侧 hello 未提供有效的 wheelbase_mm，无法把角度换算成板侧步数",
+                    {"transport": self.config.transport_kind, "field": "wheelbase_mm"},
+                ) from None
+            if not math.isfinite(wheelbase_mm) or wheelbase_mm <= 0:
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "板侧 hello 的 wheelbase_mm 必须是有限正数",
+                    {"transport": self.config.transport_kind, "wheelbase_mm": raw_wheelbase},
+                )
+            self._wheelbase_mm = wheelbase_mm
         self.state._apply_link(DeviceStatus.READY, firmware)
 
     def attach_audio_bridge(self, app_path: Path, *, locale: str = "zh_CN", aec: bool = False) -> None:
