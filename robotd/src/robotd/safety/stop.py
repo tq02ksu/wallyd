@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..core.errors import ErrorCode, RobotdError
@@ -222,11 +223,18 @@ class StopCoordinator:
             if reason not in STOP_CAUSES and reason not in LEGACY_REASON_TO_CAUSE:
                 cause = StopCause.INTERNAL_ERROR
             confirmed = self._state.link_ready
+            detail = f"板侧主动停机（{reason}）"
+            # ``hb_age_ms`` 是板侧看门狗的诊断值（线协议字段，不是公开契约字段）。
+            # 它唯一的归属就是这条人读 detail：不塞进 safety.stopped payload，也不扩
+            # 事件枚举、不加映射层。串口输入不可信，只有能确定解释为毫秒数的值才收。
+            hb_age_ms = _diagnostic_hb_age_ms(payload.get("hb_age_ms"))
+            if hb_age_ms is not None:
+                detail = f"{detail}，hb_age_ms={hb_age_ms}"
             self.request_stop(
                 cause=cause,
                 notify_board=False,
                 state=StopState.CONFIRMED if confirmed else StopState.UNKNOWN,
-                detail=f"板侧主动停机（{reason}）",
+                detail=detail,
                 source="board",
             )
             return
@@ -304,3 +312,16 @@ class StopCoordinator:
         if episode_id:
             payload["episode_id"] = episode_id
         self._kernel.emit("safety.stopped", payload)
+
+
+def _diagnostic_hb_age_ms(raw: Any) -> int | None:
+    """板侧 ``safety.stopped.hb_age_ms`` 的诊断值；只接受非负的有限数值。
+
+    串口行可能来自手工调试或刷漏的固件，不能把原始值直接拼进事件文本。``bool``
+    必须排除（``True == 1``）；字符串、负数、NaN/Inf 一律丢弃并返回 ``None``。
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not math.isfinite(float(raw)) or raw < 0:
+        return None
+    return int(raw)
