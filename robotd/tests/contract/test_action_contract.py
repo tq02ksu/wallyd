@@ -297,6 +297,18 @@ def test_motion_done_cannot_imply_goal_achieved(events):
     assert "sensor_verified" not in aborted["payload"]["evidence"]["enum"]
 
 
+def test_motion_fact_action_enum_covers_the_typed_rotate_action(events):
+    """GH-114：motion.done / motion.aborted 的 action 是 typed 动作名，旋转也走同一契约。
+
+    反向判据：从 events.json 去掉 ``rotate`` 后本断言直接变红；SerialMotion /
+    FakeMotion 发出的 rotate 事实也会被 runtime payload 门禁拒绝。
+    """
+    source = {event["type"]: event for event in load_source()["events"]}
+    for name in ("motion.done", "motion.aborted"):
+        assert source[name]["payload"]["action"]["enum"] == ["move_distance", "rotate"], name
+        assert "action" in {event["type"]: event for event in events["events"]}[name]["required_fields"]
+
+
 def test_task_events_never_carry_goal_achieved(events):
     for event in events["events"]:
         if event["type"].startswith("task."):

@@ -947,7 +947,7 @@ export interface components {
         ActionEpisode: {
             episode_id: string;
             task_id: string;
-            /** @description 动作名（M0 为 `move_distance`），不是板侧 op 名。 */
+            /** @description 动作名（`move_distance` / `rotate`），不是板侧 op 名。 */
             action: string;
             /** @description Unix epoch 毫秒 */
             started_at: number;

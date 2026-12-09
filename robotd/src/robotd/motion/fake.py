@@ -30,8 +30,10 @@ class _ActiveMove:
     task_id: str
     episode_id: str
     action: str
-    distance_m: float
-    speed_mps: float | None
+    distance_m: float | None = None
+    angle_rad: float | None = None
+    direction: str | None = None
+    speed_mps: float | None = None
 
 
 class FakeMotion:
@@ -69,46 +71,75 @@ class FakeMotion:
         speed_mps: float | None = None,
         start_gate: MotionStartGatePort | None = None,
     ) -> None:
+        move = _ActiveMove(
+            task_id=task_id,
+            episode_id=episode_id,
+            action=action,
+            distance_m=float(distance_m),
+            speed_mps=None if speed_mps is None else float(speed_mps),
+        )
+        self._register(move)
+        self._emit_first_frame(move, start_gate)
+
+    def start_rotate(
+        self,
+        *,
+        task_id: str,
+        episode_id: str,
+        angle_rad: float,
+        start_gate: MotionStartGatePort | None = None,
+    ) -> None:
+        angle = float(angle_rad)
+        move = _ActiveMove(
+            task_id=task_id,
+            episode_id=episode_id,
+            action="rotate",
+            angle_rad=angle,
+            direction="left" if angle > 0 else "right",
+        )
+        self._register(move)
+        self._emit_first_frame(move, start_gate)
+
+    def validate_move(self, *, distance_m: float, speed_mps: float | None = None) -> None:
+        """fake 没有单位换算；参数包线由 RuntimeGuard 负责。"""
+        del distance_m, speed_mps
+
+    def validate_rotate(self, *, angle_rad: float) -> None:
+        """fake 没有物理换算；包线与非零由 RuntimeGuard 负责。"""
+        del angle_rad
+
+    def _register(self, move: _ActiveMove) -> None:
         with self._lock:
-            move = _ActiveMove(
-                task_id=task_id,
-                episode_id=episode_id,
-                action=action,
-                distance_m=float(distance_m),
-                speed_mps=None if speed_mps is None else float(speed_mps),
-            )
-            self._moves[task_id] = move
-            self.started.append(
-                {
-                    "task_id": move.task_id,
-                    "episode_id": move.episode_id,
-                    "action": move.action,
-                    "distance_m": move.distance_m,
-                    "speed_mps": move.speed_mps,
-                }
-            )
+            self._moves[move.task_id] = move
+            self.started.append(self._summary(move))
+
+    def _emit_first_frame(
+        self,
+        move: _ActiveMove,
+        start_gate: MotionStartGatePort | None,
+    ) -> None:
         if start_gate is None:
             self._record_frame(move)
         else:
             # 撤销/终态之后不再落帧：RLock 下的「检查 + 写一帧」由 gate 保证。
             start_gate.emit_frame(lambda: self._record_frame(move))
 
-    def validate_move(self, *, distance_m: float, speed_mps: float | None = None) -> None:
-        """fake 没有单位换算；参数包线由 RuntimeGuard 负责。"""
-        del distance_m, speed_mps
+    @staticmethod
+    def _summary(move: _ActiveMove) -> dict[str, Any]:
+        return {
+            "task_id": move.task_id,
+            "episode_id": move.episode_id,
+            "action": move.action,
+            "distance_m": move.distance_m,
+            "angle_rad": move.angle_rad,
+            "direction": move.direction,
+            "speed_mps": move.speed_mps,
+        }
 
     def _record_frame(self, move: _ActiveMove) -> None:
         with self._lock:
             self._active.add(move.task_id)
-            self.frames.append(
-                {
-                    "task_id": move.task_id,
-                    "episode_id": move.episode_id,
-                    "action": move.action,
-                    "distance_m": move.distance_m,
-                    "speed_mps": move.speed_mps,
-                }
-            )
+            self.frames.append(self._summary(move))
 
     def frame_count(self) -> int:
         with self._lock:
@@ -162,17 +193,7 @@ class FakeMotion:
 
     def active(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
-                {
-                    "task_id": move.task_id,
-                    "episode_id": move.episode_id,
-                    "action": move.action,
-                    "distance_m": move.distance_m,
-                    "speed_mps": move.speed_mps,
-                }
-                for task_id, move in self._moves.items()
-                if task_id in self._active
-            ]
+            return [self._summary(move) for task_id, move in self._moves.items() if task_id in self._active]
 
     def _pick(self, task_id: str | None) -> _ActiveMove:
         with self._lock:

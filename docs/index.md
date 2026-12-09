@@ -52,6 +52,7 @@
 - [GH-57 结构化停止原因](design/GH-57.md) - `safety.stop_requested.cause` 必填枚举、`unknown/device_lost` 与 `confirmed/watchdog_timeout` 语义、agentd `blocking_reason` 归属与播报
 - [GH-63 person.* 事件族与可选 speaker_id](design/GH-63.md) - `person.appeared/moved/lost` 观测事实、`person.moved` 契约内 5Hz 上限、`speech.utterance_heard.speaker_id` 可选且未实现时省略
 - [GH-68 说话人↔track 绑定与 follow 接缝](design/GH-68.md) - 桥接 person.* 事实、有界且落库的绑定表（confidence/source/TTL）、失效 track 拒绝与低置信度/多人澄清
+- [GH-114 robotd 语音最小底盘动作面](design/GH-114.md) - 数据驱动的 typed 动作语法、typed rotate 任务与板侧 `rotate` 映射、清楚但非法与含糊缺参的拒绝/澄清边界
 - [模型选型](model-selection.md) - LLM / TTS / ASR 选型（苹果生态优先，2026-09-17 口径）
 - [产品定位与套件化约束](product-positioning.md) - 平台而非成品、套件化销售的口述决策
 - [可行性评估与技术风险清单](risk-assessment.md) - R1–R7 风险项与验证顺序

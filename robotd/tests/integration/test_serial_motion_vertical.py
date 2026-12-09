@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -282,3 +283,61 @@ def test_link_loss_mid_motion_has_no_confirmed_or_goal_claim():
     time.sleep(0.2)
     assert len(board.motion_frames()) == before
     app.shutdown()
+
+
+def _utter(app: App, utterance_id: str, text: str) -> None:
+    app.audio.handle_bridge_event({"ev": "ready", "utterance_id": utterance_id, "locale": "zh_CN"})
+    app.audio.handle_bridge_event({"ev": "final", "utterance_id": utterance_id, "text": text})
+
+
+def test_voice_rotate_maps_to_the_board_rotate_op_with_a_signed_step_count():
+    """GH-114：typed rotate → 板侧 `rotate` op；左转是逆时针（theta 正），
+    板侧 `rotate` 以正 steps 表示左轮前进/右轮后退（顺时针），因此左转下发负 steps。"""
+    app, board = make_app()
+    try:
+        _utter(app, "utt-rotate-left", "向左转 90 度")
+        wait_until(lambda: any(op == "rotate" for op, _ in board.frames))
+
+        # wheelbase 120 mm、steps_per_m 8000：90° 的每轮弧长 = (π/2)·0.06 m → 754 步。
+        assert board.op_frames("rotate") == [{"steps": -754}]
+        task = app.tasks.list()[0]
+        assert app.kernel.read(lambda state: state.episodes[task.episode_id].action) == "rotate"
+
+        board.push("motion.done", {"id": board.last_request_id("rotate"), "steps": 754})
+        wait_until(lambda: _h_task_get(_task_ctx(app, task.task_id))["state"] == "completed")
+
+        public = _h_task_get(_task_ctx(app, task.task_id))
+        assert public["episode"]["action"] == "rotate"
+        assert public["result"] == {
+            "lifecycle": "completed",
+            "goal_achieved": None,
+            "evidence": "board_reported",
+        }
+    finally:
+        app.shutdown()
+
+
+def test_voice_right_turn_uses_positive_board_rotate_steps():
+    app, board = make_app()
+    try:
+        _utter(app, "utt-rotate-right", "右转 90 度")
+        wait_until(lambda: any(op == "rotate" for op, _ in board.frames))
+        assert board.op_frames("rotate") == [{"steps": 754}]
+    finally:
+        app.shutdown()
+
+
+def test_rotate_without_wheelbase_is_rejected_before_task_creation():
+    board = ScriptedBoard(wheelbase_mm=None)
+    app, board = make_app(board)
+    before = app.kernel.last_seq
+    try:
+        with pytest.raises(RobotdError) as ei:
+            app.tasks.submit_rotate(math.pi / 2)
+        assert ei.value.code is ErrorCode.UNAVAILABLE
+        assert ei.value.details["field"] == "wheelbase_mm"
+        assert app.tasks.list() == []
+        assert app.kernel.last_seq == before
+        assert board.op_frames("rotate") == []
+    finally:
+        app.shutdown()

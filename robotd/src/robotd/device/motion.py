@@ -54,10 +54,14 @@ class _ActiveMove:
     task_id: str
     episode_id: str
     action: str
-    distance_m: float
+    distance_m: float | None
     speed_mps: float | None
     steps: int
+    left_steps: int
+    right_steps: int
     gate: MotionStartGatePort | None
+    angle_rad: float | None = None
+    direction: str | None = None
     #: 发起 ``move`` 帧的串口请求 id；板侧在动作事实里回填它。老固件为 None。
     request_id: int | None = None
 
@@ -82,6 +86,7 @@ class SerialMotion:
         board: BoardPort,
         *,
         steps_per_m: Callable[[], float | None],
+        wheelbase_mm: Callable[[], float | None] | None = None,
         heartbeat_hz: float,
         board_reply_timeout_ms: int,
         emit: Callable[[str, Mapping[str, Any]], Any] | None = None,
@@ -89,6 +94,7 @@ class SerialMotion:
     ) -> None:
         self._board = board
         self._steps_per_m = steps_per_m
+        self._wheelbase_mm = wheelbase_mm or (lambda: None)
         self._heartbeat_hz = float(heartbeat_hz)
         self._board_reply_timeout_ms = int(board_reply_timeout_ms)
         self._emit = emit or (lambda _event, _payload: None)
@@ -118,6 +124,9 @@ class SerialMotion:
                 {"field": "speed_mps"},
             )
 
+    def validate_rotate(self, *, angle_rad: float) -> None:
+        self._rotate_steps_for(angle_rad)
+
     def start(
         self,
         *,
@@ -136,34 +145,62 @@ class SerialMotion:
             distance_m=float(distance_m),
             speed_mps=None if speed_mps is None else float(speed_mps),
             steps=steps,
+            left_steps=steps,
+            right_steps=steps,
             gate=start_gate,
         )
-        with self._lock:
-            self._moves[task_id] = move
-            self._active.add(task_id)
-            self.started.append(
-                {
-                    "task_id": task_id,
-                    "episode_id": episode_id,
-                    "action": action,
-                    "distance_m": move.distance_m,
-                    "speed_mps": move.speed_mps,
-                    "steps": steps,
-                    "steps_per_m": steps_per_m,
-                    "request_id": None,
-                }
-            )
-
         args: dict[str, Any] = {"left": steps, "right": steps}
         if speed_mps is not None:
             args["speed"] = float(speed_mps)
+        self._dispatch(move, "move", args, steps_per_m)
+
+    def start_rotate(
+        self,
+        *,
+        task_id: str,
+        episode_id: str,
+        angle_rad: float,
+        start_gate: MotionStartGatePort | None = None,
+    ) -> None:
+        """把 typed rotate 映射为板侧 ``rotate`` op（带符号步数）。"""
+        steps, steps_per_m = self._rotate_steps_for(angle_rad)
+        angle = float(angle_rad)
+        move = _ActiveMove(
+            task_id=task_id,
+            episode_id=episode_id,
+            action="rotate",
+            distance_m=None,
+            speed_mps=None,
+            steps=steps,
+            left_steps=steps,
+            right_steps=-steps,
+            gate=start_gate,
+            angle_rad=angle,
+            direction="left" if angle > 0 else "right",
+        )
+        self._dispatch(move, "rotate", {"steps": steps}, steps_per_m)
+
+    def _dispatch(
+        self,
+        move: _ActiveMove,
+        op: str,
+        args: dict[str, Any],
+        steps_per_m: float,
+    ) -> None:
+        """登记动作回合，经 gate 写首帧，等待应答并启动心跳。"""
+        task_id = move.task_id
+        with self._lock:
+            self._moves[task_id] = move
+            self._active.add(task_id)
+            self.started.append(self._started_record(move, steps_per_m))
+
         pending_box: dict[str, Any] = {}
 
         def write() -> None:
             begin = getattr(self._board, "begin_request", None)
             if callable(begin):
                 pending_box["pending"] = begin(
-                    "move",
+                    op,
                     args,
                     timeout_ms=self._board_reply_timeout_ms,
                 )
@@ -171,9 +208,10 @@ class SerialMotion:
                 # 老/窄 BoardPort 只有同步 request：这是测试替身路径；生产 SerialBoard
                 # 走 begin_request，把慢应答留在 gate 外。
                 pending_box["pending"] = _ImmediateReply(
-                    self._board.request("move", args, timeout_ms=self._board_reply_timeout_ms)
+                    self._board.request(op, args, timeout_ms=self._board_reply_timeout_ms)
                 )
 
+        start_gate = move.gate
         if start_gate is not None:
             try:
                 wrote = start_gate.emit_frame(write)
@@ -214,6 +252,21 @@ class SerialMotion:
             self._cleanup(task_id)
             return
         self._start_heartbeat(move)
+
+    @staticmethod
+    def _started_record(move: _ActiveMove, steps_per_m: float) -> dict[str, Any]:
+        return {
+            "task_id": move.task_id,
+            "episode_id": move.episode_id,
+            "action": move.action,
+            "distance_m": move.distance_m,
+            "angle_rad": move.angle_rad,
+            "direction": move.direction,
+            "speed_mps": move.speed_mps,
+            "steps": move.steps,
+            "steps_per_m": steps_per_m,
+            "request_id": None,
+        }
 
     def cancel(self, task_id: str) -> None:
         """停止心跳并丢弃动作回合；幂等，不是物理停止。"""
@@ -397,21 +450,7 @@ class SerialMotion:
 
     # ------------------------------------------------------------ 换算
     def _steps_for(self, distance_m: float) -> tuple[int, float]:
-        raw = self._steps_per_m()
-        try:
-            steps_per_m = float(raw)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            raise RobotdError(
-                ErrorCode.UNAVAILABLE,
-                "串口 hello 未提供有效的 steps_per_m，无法把米换算成板侧步数",
-                {"field": "steps_per_m"},
-            ) from None
-        if not math.isfinite(steps_per_m) or steps_per_m <= 0:
-            raise RobotdError(
-                ErrorCode.UNAVAILABLE,
-                "串口 hello 未提供有效的 steps_per_m，无法把米换算成板侧步数",
-                {"field": "steps_per_m", "value": raw},
-            )
+        steps_per_m = self._require_steps_per_m("米")
         distance = float(distance_m)
         if not math.isfinite(distance):
             raise RobotdError(ErrorCode.VALIDATION, "distance_m 必须是有限数值", {"field": "distance_m"})
@@ -424,6 +463,62 @@ class SerialMotion:
             )
         return steps, steps_per_m
 
+    def _rotate_steps_for(self, angle_rad: float) -> tuple[int, float]:
+        """角度 → 板侧 ``rotate`` 的带符号步数（每轮弧长 steps）。
+
+        ``Pose`` 约定 theta 逆时针为正（左转）；板侧 ``rotate`` 的 steps > 0 让左轮
+        前进、右轮后退，即顺时针（右转）。因此对外角度取反后再下发。真实转动方向
+        与到位归真机验收（#113），这里只冻结 host→board 的换算与符号。
+        """
+        steps_per_m = self._require_steps_per_m("角度")
+        raw_wheelbase = self._wheelbase_mm()
+        try:
+            wheelbase_mm = float(raw_wheelbase)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise RobotdError(
+                ErrorCode.UNAVAILABLE,
+                "串口 hello 未提供有效的 wheelbase_mm，无法把角度换算成板侧步数",
+                {"field": "wheelbase_mm"},
+            ) from None
+        if not math.isfinite(wheelbase_mm) or wheelbase_mm <= 0:
+            raise RobotdError(
+                ErrorCode.UNAVAILABLE,
+                "串口 hello 的 wheelbase_mm 必须是有限正数",
+                {"field": "wheelbase_mm", "value": raw_wheelbase},
+            )
+        angle = float(angle_rad)
+        if not math.isfinite(angle):
+            raise RobotdError(ErrorCode.VALIDATION, "angle_rad 必须是有限数值", {"field": "angle_rad"})
+        if angle == 0.0:
+            raise RobotdError(ErrorCode.VALIDATION, "angle_rad 必须不为 0", {"field": "angle_rad"})
+        arc_m = abs(angle) * (wheelbase_mm / 1000.0) / 2.0
+        steps = int(round(arc_m * steps_per_m))
+        if steps == 0:
+            raise RobotdError(
+                ErrorCode.VALIDATION,
+                "angle_rad 小于一步，板侧无法执行一个非零旋转",
+                {"field": "angle_rad", "steps_per_m": steps_per_m, "wheelbase_mm": wheelbase_mm},
+            )
+        return (-steps if angle > 0 else steps), steps_per_m
+
+    def _require_steps_per_m(self, unit_label: str) -> float:
+        raw = self._steps_per_m()
+        try:
+            steps_per_m = float(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise RobotdError(
+                ErrorCode.UNAVAILABLE,
+                f"串口 hello 未提供有效的 steps_per_m，无法把{unit_label}换算成板侧步数",
+                {"field": "steps_per_m"},
+            ) from None
+        if not math.isfinite(steps_per_m) or steps_per_m <= 0:
+            raise RobotdError(
+                ErrorCode.UNAVAILABLE,
+                f"串口 hello 未提供有效的 steps_per_m，无法把{unit_label}换算成板侧步数",
+                {"field": "steps_per_m", "value": raw},
+            )
+        return steps_per_m
+
     def _emit_plan(self, move: _ActiveMove, data: Any, steps_per_m: float) -> None:
         eta_ms = data.get("eta_ms") if isinstance(data, Mapping) else None
         if not isinstance(eta_ms, (int, float)) or eta_ms <= 0:
@@ -435,8 +530,8 @@ class SerialMotion:
         payload: dict[str, Any] = {
             "task_id": move.task_id,
             "episode_id": move.episode_id,
-            "left_steps": move.steps,
-            "right_steps": move.steps,
+            "left_steps": move.left_steps,
+            "right_steps": move.right_steps,
         }
         if eta_ms is not None:
             payload["eta_ms"] = int(eta_ms)
