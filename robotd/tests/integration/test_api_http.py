@@ -578,10 +578,13 @@ def test_board_reset_invalidates_pose(live):
     app, port = live
     board = app.board
     assert isinstance(board, SimBoard)
+    # 板复位后重新标定：boot 载荷是刷新源，host 不得沿用 hello 时的旧值。
+    board.steps_per_m = 4000.0
     board.sim_reset()
     _status, state, _ = call(port, "GET", "/v1/robot/state")
     assert state["pose"]["valid"] is False, "板复位后位姿必须作废"
     assert state["odometry"]["left_commanded"] == 0
+    assert app.steps_per_m == 4000.0, "boot 载荷必须刷新标定缓存"
 
 
 def test_debug_serial_available_with_flag(live):
