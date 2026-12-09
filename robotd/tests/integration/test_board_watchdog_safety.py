@@ -110,9 +110,7 @@ def test_firmware_watchdog_sequence_records_confirmed_safety_stop():
             "链路仍在时，板侧主动停机是 confirmed；不得写成 requested/unknown"
         )
         assert "watchdog" in stop.payload["detail"]
-        assert "hb_age_ms=300" in stop.payload["detail"], (
-            "hb_age_ms 必须有明确归属：进人读的 safety detail"
-        )
+        assert "hb_age_ms=300" in stop.payload["detail"], "hb_age_ms 必须有明确归属：进人读的 safety detail"
 
         # host 重新发布的是已登记形状的 safety.stopped，不夹带串口诊断字段。
         stopped = [ev for ev in app.kernel.recent_events(200) if ev.type == "safety.stopped"]
