@@ -30,6 +30,15 @@
     "audit_days": 365,
     "note": "语义事件与审计分开配置。清理必须给出时间范围与保留边界，不能让用户误以为历史无限完整。"
   },
+  "template_context": {
+    "note": "模板里的 {name} 只能是该事件 payload 的字段，或由 agentd/src/agentd/events.ts 的 buildContext(params) 计算出的派生变量。派生变量必须在事件上通过 derived_fields 显式声明，并在这里登记来源；共享白名单会让新增事件绕开门禁（GH-67）。",
+    "derived": {
+      "route_label": "由 payload.route 映射成展示标签（fast / harness / 其他）",
+      "outcome_label": "由 payload.outcome 映射成任务结果标签",
+      "state_label": "由 payload.state 映射成步骤状态标签",
+      "decision_label": "由 payload.status 映射成确认结果标签"
+    }
+  },
   "events": [
     {
       "type": "daemon.started",
@@ -114,6 +123,10 @@
       "summary": "{reason}",
       "impact": "{impact}",
       "advice": "{advice}",
+      "optional_template_fields": {
+        "impact": "可选字段：缺值时渲染器整段去掉占位符（stripUnfilledPlaceholders），不会把 {impact} 印给用户。",
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload": {
         "dependency": {
           "type": "string",
@@ -224,6 +237,7 @@
       "severity": "info",
       "title": "收到请求",
       "summary": "「{prompt}」已受理，执行方式：{route_label}。",
+      "derived_fields": ["route_label"],
       "payload": {
         "prompt": {
           "type": "string",
@@ -277,6 +291,7 @@
       "severity": "info",
       "title": "进行到：{step_title}",
       "summary": "{step_title}（{state_label}）",
+      "derived_fields": ["state_label"],
       "payload": {
         "step_id": {
           "type": "string",
@@ -320,6 +335,7 @@
       "severity": "info",
       "title": "任务{outcome_label}",
       "summary": "{detail}",
+      "derived_fields": ["outcome_label"],
       "payload": {
         "outcome": {
           "type": "string",
@@ -370,6 +386,9 @@
       "severity": "info",
       "title": "已执行：{action_label}",
       "summary": "{detail}",
+      "optional_template_fields": {
+        "detail": "可选字段：缺值时渲染器去掉占位符，summary 为空而不是印出 {detail}。"
+      },
       "payload": {
         "tool_call_id": {
           "type": "string",
@@ -400,6 +419,9 @@
       "title": "执行失败：{action_label}",
       "summary": "{detail}",
       "advice": "{advice}",
+      "optional_template_fields": {
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload": {
         "tool_call_id": {
           "type": "string",
@@ -523,6 +545,7 @@
       "severity": "info",
       "title": "确认{decision_label}",
       "summary": "{action_label}：{decision_label}（{decided_by}）。",
+      "derived_fields": ["decision_label"],
       "payload": {
         "approval_id": {
           "type": "string",
@@ -728,6 +751,9 @@
       "severity": "info",
       "title": "高级模型验证通过",
       "summary": "{profile_name} v{revision} 通过全部必需检查（{duration_ms} ms）。",
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同单位整段去掉，不会印出 {duration_ms} ms。"
+      },
       "payload": {
         "profile_id": {
           "type": "string",
@@ -825,6 +851,9 @@
       "title": "没听明白要做什么",
       "summary": "{question}",
       "advice": "{advice}",
+      "optional_template_fields": {
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload": {
         "question": {
           "type": "string",
@@ -848,6 +877,9 @@
       "title": "听到一句话",
       "summary": "用户说：「{excerpt}」（时长 {duration_ms} 毫秒）。",
       "impact": "这是识别结果，不是确认过的意图；是否行动由路由决定。",
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同括号和单位整段去掉，不会印出 {duration_ms} 毫秒。"
+      },
       "payload": {
         "utterance_id": {
           "type": "string",
@@ -894,6 +926,9 @@
       "title": "这一轮没有听到说话",
       "summary": "听音 {duration_ms} 毫秒，没有识别到有效语音（{stop_reason}）。",
       "impact": "空结果如实记录，不当成「用户没吭声」以外的任何结论。",
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同单位整段去掉，不会印出 {duration_ms} 毫秒。"
+      },
       "payload": {
         "utterance_id": {
           "type": "string",

@@ -116,6 +116,8 @@
         "contract_version",
         "recovered_runs"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "pid": {
           "type": "integer",
@@ -150,6 +152,8 @@
         "interrupted_runs",
         "cancelled_approvals"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "interrupted_runs": {
           "type": "integer",
@@ -179,6 +183,8 @@
         "path",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "path": {
           "type": "string",
@@ -206,6 +212,8 @@
       "required_fields": [
         "path"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "path": {
           "type": "string",
@@ -233,6 +241,11 @@
         "dependency",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "impact": "可选字段：缺值时渲染器整段去掉占位符（stripUnfilledPlaceholders），不会把 {impact} 印给用户。",
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload_spec": {
         "dependency": {
           "type": "string",
@@ -277,6 +290,8 @@
         "dependency",
         "detail"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "dependency": {
           "type": "string",
@@ -315,6 +330,8 @@
         "to",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "dependency": {
           "type": "string",
@@ -357,6 +374,8 @@
       "required_fields": [
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "reason": {
           "type": "string",
@@ -395,6 +414,10 @@
         "route",
         "source"
       ],
+      "derived_fields": [
+        "route_label"
+      ],
+      "optional_template_fields": {},
       "payload_spec": {
         "prompt": {
           "type": "string",
@@ -431,6 +454,8 @@
       "required_fields": [
         "idempotency_key"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "idempotency_key": {
           "type": "string",
@@ -454,6 +479,8 @@
       "required_fields": [
         "question"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "question": {
           "type": "string",
@@ -481,6 +508,10 @@
         "step_title",
         "state"
       ],
+      "derived_fields": [
+        "state_label"
+      ],
+      "optional_template_fields": {},
       "payload_spec": {
         "step_id": {
           "type": "string",
@@ -516,6 +547,8 @@
         "action_label",
         "window_opened_at"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -551,6 +584,10 @@
         "outcome",
         "detail"
       ],
+      "derived_fields": [
+        "outcome_label"
+      ],
+      "optional_template_fields": {},
       "payload_spec": {
         "outcome": {
           "type": "string",
@@ -590,6 +627,8 @@
         "args_summary",
         "requires_approval"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "tool_call_id": {
           "type": "string",
@@ -635,6 +674,10 @@
         "capability",
         "action_label"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "detail": "可选字段：缺值时渲染器去掉占位符，summary 为空而不是印出 {detail}。"
+      },
       "payload_spec": {
         "tool_call_id": {
           "type": "string",
@@ -682,6 +725,10 @@
         "action_label",
         "detail"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload_spec": {
         "tool_call_id": {
           "type": "string",
@@ -732,6 +779,8 @@
         "action_label",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "tool_call_id": {
           "type": "string",
@@ -778,6 +827,8 @@
         "args_summary",
         "window_opened_at"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -824,6 +875,8 @@
         "repeat_count",
         "max_repeats"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -871,6 +924,10 @@
         "status",
         "decided_by"
       ],
+      "derived_fields": [
+        "decision_label"
+      ],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -920,6 +977,8 @@
         "action_label",
         "expired_at"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -954,6 +1013,8 @@
         "approval_id",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -995,6 +1056,8 @@
         "reason",
         "kind"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "approval_id": {
           "type": "string",
@@ -1039,6 +1102,8 @@
         "state",
         "detail"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "cause": {
           "type": "string",
@@ -1092,6 +1157,8 @@
       "required_fields": [
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "reason": {
           "type": "string",
@@ -1128,6 +1195,8 @@
         "revision",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "profile_id": {
           "type": "string",
@@ -1168,6 +1237,10 @@
         "profile_name",
         "revision"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同单位整段去掉，不会印出 {duration_ms} ms。"
+      },
       "payload_spec": {
         "profile_id": {
           "type": "string",
@@ -1208,6 +1281,8 @@
         "profile_name",
         "revision"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "profile_id": {
           "type": "string",
@@ -1247,6 +1322,8 @@
         "revision",
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "profile_id": {
           "type": "string",
@@ -1284,6 +1361,8 @@
         "rule_title",
         "capability"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "rule_id": {
           "type": "string",
@@ -1321,6 +1400,10 @@
       "required_fields": [
         "question"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "advice": "可选字段：缺值时渲染器整段去掉占位符，不会把 {advice} 印给用户。"
+      },
       "payload_spec": {
         "question": {
           "type": "string",
@@ -1361,6 +1444,10 @@
         "excerpt",
         "chars"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同括号和单位整段去掉，不会印出 {duration_ms} 毫秒。"
+      },
       "payload_spec": {
         "utterance_id": {
           "type": "string",
@@ -1419,6 +1506,10 @@
         "utterance_id",
         "stop_reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {
+        "duration_ms": "可选字段：缺值时渲染器连同单位整段去掉，不会印出 {duration_ms} 毫秒。"
+      },
       "payload_spec": {
         "utterance_id": {
           "type": "string",
@@ -1457,6 +1548,8 @@
       "required_fields": [
         "detail"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "detail": {
           "type": "string",
@@ -1484,6 +1577,8 @@
       "required_fields": [
         "bridge"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "bridge": {
           "type": "string",
@@ -1514,6 +1609,8 @@
         "chunks",
         "played"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "response_id": {
           "type": "string",
@@ -1563,6 +1660,8 @@
         "reason",
         "played"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "response_id": {
           "type": "string",
@@ -1604,6 +1703,8 @@
       "required_fields": [
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "reason": {
           "type": "string",
@@ -1635,6 +1736,8 @@
         "bbox",
         "first_seen_at"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "track_id": {
           "type": "string",
@@ -1689,6 +1792,8 @@
         "track_id",
         "bbox"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "track_id": {
           "type": "string",
@@ -1743,6 +1848,8 @@
         "track_id",
         "last_seen_at"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "track_id": {
           "type": "string",
@@ -1773,6 +1880,8 @@
         "turn_id",
         "index"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "turn_id": {
           "type": "string",
@@ -1802,6 +1911,8 @@
       "required_fields": [
         "reason"
       ],
+      "derived_fields": [],
+      "optional_template_fields": {},
       "payload_spec": {
         "reason": {
           "type": "string",
