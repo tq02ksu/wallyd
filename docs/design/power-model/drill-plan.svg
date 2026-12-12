@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1050" viewBox="0 0 1400 1050" role="img" aria-labelledby="title desc">
+  <title id="title">WALLY 400×300 mm 底盘施工孔位图</title>
+  <desc id="desc">Construction candidate top view and side bracket detail. Requires physical trial fitting before drilling.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 Z" fill="#26313c"/></marker>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M 20 0 L 0 0 0 20" fill="none" stroke="#d9e1e7" stroke-width="1"/></pattern>
+  </defs>
+  <rect width="1400" height="1050" fill="#fff"/>
+  <text x="40" y="48" font-size="26" font-weight="800" fill="#15202b">WALLY 底盘施工基准 V1 · construction candidate</text>
+  <text x="40" y="74" font-size="14" fill="#5a6874">单位 mm · 原点为 400×300 板中心 · +Z 向前 · 底板下表面离地 70 mm · 建议 A3 横向 100% 打印</text>
+  <text x="40" y="116" font-size="14" fill="#b13b30" font-weight="700">必须先做实物试装并核对轮宽、万向轮高度、电机轴与同步带轮；确认后再钻孔。</text>
+
+  <rect x="150" y="130" width="800" height="600" fill="url(#grid)" stroke="#26313c" stroke-width="3"/>
+  <line x1="550" y1="130" x2="550" y2="730" stroke="#aab6c1" stroke-width="1" stroke-dasharray="8 7"/>
+  <line x1="150" y1="430" x2="950" y2="430" stroke="#aab6c1" stroke-width="1" stroke-dasharray="8 7"/>
+  <text x="558" y="150" font-size="13" fill="#667582">X=0</text>
+  <text x="158" y="422" font-size="13" fill="#667582">Z=0</text>
+
+  <g><rect x="170" y="500" width="360" height="200" fill="#eef3f7" stroke="#6d7b89" stroke-width="1.5" rx="8"/><text x="350" y="598" text-anchor="middle" font-size="15" font-weight="700" fill="#26313c">20V 工具电池 + 逆变器</text><text x="350" y="618" text-anchor="middle" font-size="12" fill="#50606e">中心 -100, -85 · 180 × 100 mm</text></g><g><rect x="160" y="140" width="250" height="340" fill="#eef3f7" stroke="#6d7b89" stroke-width="1.5" rx="8"/><text x="285" y="308" text-anchor="middle" font-size="15" font-weight="700" fill="#26313c">铝制电子盒 / 双 TB6600</text><text x="285" y="328" text-anchor="middle" font-size="12" fill="#50606e">中心 -132.5, 60 · 125 × 170 mm</text></g><g><rect x="774" y="150" width="172" height="260" fill="#eef3f7" stroke="#6d7b89" stroke-width="1.5" rx="8"/><text x="860" y="278" text-anchor="middle" font-size="15" font-weight="700" fill="#26313c">Mac mini 立式支架</text><text x="860" y="298" text-anchor="middle" font-size="12" fill="#50606e">中心 155, 75 · 86 × 130 mm</text></g><g><rect x="590" y="180" width="140" height="380" fill="#eef3f7" stroke="#6d7b89" stroke-width="1.5" rx="8"/><text x="660" y="368" text-anchor="middle" font-size="15" font-weight="700" fill="#26313c">12V 5A 开关电源</text><text x="660" y="388" text-anchor="middle" font-size="12" fill="#50606e">中心 55, 30 · 70 × 190 mm</text></g>
+  <rect x="70" y="405" width="60" height="170" rx="10" fill="#33404c" opacity=".86"/>
+  <rect x="970" y="405" width="60" height="170" rx="10" fill="#33404c" opacity=".86"/>
+  <line x1="14" y1="490" x2="186" y2="490" stroke="#0b1015" stroke-width="2"/>
+  <line x1="914" y1="490" x2="1086" y2="490" stroke="#0b1015" stroke-width="2"/>
+  <text x="100" y="495" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">R225,-30</text>
+  <text x="1000" y="495" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">R225,-30</text>
+  <rect x="512" y="172" width="76" height="76" fill="none" stroke="#f08a2d" stroke-width="2" stroke-dasharray="5 4"/>
+  <text x="550" y="215" text-anchor="middle" font-size="12" font-weight="700" fill="#b65d13">C0,110</text>
+  <rect x="151" y="285" width="6" height="120" fill="#2463a8" opacity=".7"/>
+  <rect x="943" y="285" width="6" height="120" fill="#2463a8" opacity=".7"/>
+  <circle cx="946" cy="350.581392601939" r="8" fill="none" stroke="#2463a8" stroke-width="2"/>
+  <g><circle cx="170" cy="590" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="180" y="581" font-size="12" font-weight="700" fill="#a33027">L1 · Ø4.5</text></g><g><circle cx="170" cy="460" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="180" y="451" font-size="12" font-weight="700" fill="#a33027">L2 · Ø4.5</text></g><g><circle cx="170" cy="330" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="180" y="321" font-size="12" font-weight="700" fill="#a33027">L3 · Ø4.5</text></g><g><circle cx="930" cy="590" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="940" y="581" font-size="12" font-weight="700" fill="#a33027">R1 · Ø4.5</text></g><g><circle cx="930" cy="460" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="940" y="451" font-size="12" font-weight="700" fill="#a33027">R2 · Ø4.5</text></g><g><circle cx="930" cy="330" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="940" y="321" font-size="12" font-weight="700" fill="#a33027">R3 · Ø4.5</text></g><g><circle cx="520" cy="240" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="530" y="231" font-size="12" font-weight="700" fill="#a33027">C1 · Ø4.5</text></g><g><circle cx="580" cy="240" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="590" y="231" font-size="12" font-weight="700" fill="#a33027">C2 · Ø4.5</text></g><g><circle cx="520" cy="180" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="530" y="171" font-size="12" font-weight="700" fill="#a33027">C3 · Ø4.5</text></g><g><circle cx="580" cy="180" r="5.5" fill="#fff" stroke="#d34235" stroke-width="2"/><text x="590" y="171" font-size="12" font-weight="700" fill="#a33027">C4 · Ø4.5</text></g>
+
+  <g stroke="#26313c" stroke-width="1.2" fill="none" marker-start="url(#arrow)" marker-end="url(#arrow)">
+    <line x1="150" y1="95" x2="950" y2="95"/>
+    <line x1="115" y1="130" x2="115" y2="730"/>
+    <line x1="100" y1="775" x2="1000" y2="775"/>
+    <line x1="550" y1="490" x2="550" y2="210"/>
+  </g>
+  <text x="550" y="85" text-anchor="middle" font-size="14" fill="#26313c">400</text>
+  <text x="98" y="430" text-anchor="middle" font-size="14" fill="#26313c" transform="rotate(-90 98 430)">300</text>
+  <text x="550" y="798" text-anchor="middle" font-size="14" fill="#26313c">轮距 450（轮心 ±225）</text>
+  <text x="559" y="350" font-size="13" fill="#26313c">驱动轴→万向轮 140</text>
+
+  <g>
+    <text x="1110" y="145" font-size="17" font-weight="800" fill="#15202b">底板孔位（板中心为原点）</text>
+    <text x="1110" y="172" font-size="12" fill="#5a6874">侧板法兰 M5 木螺丝 ×6</text>
+    <text x="1110" y="192" font-size="12" fill="#5a6874">万向轮 M4 ×4（30×30）</text>
+    <text x="1110" y="225" font-size="12" fill="#26313c">L1  x -190  z -80  Ø4.5</text><text x="1110" y="247" font-size="12" fill="#26313c">L2  x -190  z -15  Ø4.5</text><text x="1110" y="269" font-size="12" fill="#26313c">L3  x -190  z 50  Ø4.5</text><text x="1110" y="291" font-size="12" fill="#26313c">R1  x 190  z -80  Ø4.5</text><text x="1110" y="313" font-size="12" fill="#26313c">R2  x 190  z -15  Ø4.5</text><text x="1110" y="335" font-size="12" fill="#26313c">R3  x 190  z 50  Ø4.5</text><text x="1110" y="357" font-size="12" fill="#26313c">C1  x -15  z 95  Ø4.5</text><text x="1110" y="379" font-size="12" fill="#26313c">C2  x 15  z 95  Ø4.5</text><text x="1110" y="401" font-size="12" fill="#26313c">C3  x -15  z 125  Ø4.5</text><text x="1110" y="423" font-size="12" fill="#26313c">C4  x 15  z 125  Ø4.5</text>
+    <text x="1110" y="443" font-size="12" fill="#b13b30" font-weight="700">先钻 Ø3 导向孔，</text>
+    <text x="1110" y="463" font-size="12" fill="#b13b30" font-weight="700">再按实物螺钉复核。</text>
+  </g>
+
+  <g>
+    <rect x="135" y="750" width="510" height="255" fill="#f7fafc" stroke="#cbd5dd" rx="10"/>
+    <text x="155" y="780" font-size="18" font-weight="800" fill="#15202b">左/右侧板详图（镜像）</text>
+    <text x="155" y="804" font-size="13" fill="#5a6874">180 × 60 × 3 mm 铝板 · 轮轴孔 Ø15 配 696ZZ · 电机孔 NEMA17 31×31</text>
+    <rect x="165" y="825" width="432" height="144" fill="#fff" stroke="#26313c" stroke-width="2"/>
+    <circle cx="321" cy="897" r="18" fill="#e7f0f8" stroke="#2463a8" stroke-width="2"/>
+    <circle cx="488.3023288776732" cy="897" r="26.4" fill="#e7f0f8" stroke="#2463a8" stroke-width="2"/>
+    <circle cx="451.1023288776732" cy="934.2" r="4" fill="#fff" stroke="#2463a8" stroke-width="2"/><circle cx="451.1023288776732" cy="859.8" r="4" fill="#fff" stroke="#2463a8" stroke-width="2"/><circle cx="525.5023288776731" cy="934.2" r="4" fill="#fff" stroke="#2463a8" stroke-width="2"/><circle cx="525.5023288776731" cy="859.8" r="4" fill="#fff" stroke="#2463a8" stroke-width="2"/>
+    <line x1="321" y1="897" x2="488.3023288776732" y2="897" stroke="#b13b30" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="404.6511644388366" y="848" text-anchor="middle" font-size="13" fill="#b13b30">中心距 69.71（100T / 200 mm 带）</text>
+    <text x="165" y="997" font-size="13" fill="#26313c">轮轴 Z=-30 · 电机轴 Z=39.71 · 两者 Y=42.5</text>
+  </g>
+
+  <g>
+    <rect x="675" y="750" width="480" height="255" fill="#f7fafc" stroke="#cbd5dd" rx="10"/>
+    <text x="695" y="780" font-size="18" font-weight="800" fill="#15202b">关键高度与装配顺序</text>
+    <text x="695" y="808" font-size="14" fill="#26313c">15 mm 木底板：下表面 Y=70，上表面 Y=85</text>
+    <text x="695" y="834" font-size="14" fill="#26313c">驱动轮 Ø85：轮心 Y=42.5；M6 光杆穿 696ZZ</text>
+    <text x="695" y="860" font-size="14" fill="#26313c">万向轮：Ø50，总高 70；前部中心 C0,110</text>
+    <text x="695" y="886" font-size="14" fill="#26313c">同步带：GT2 2 mm 齿距、6 mm 宽、100T、200 mm</text>
+    <text x="695" y="912" font-size="14" fill="#26313c">减速比：20T→40T = 1:2；电机座保留 ±2 mm 张紧量</text>
+    <text x="695" y="938" font-size="14" fill="#26313c">12V 5A 开关电源包络：190×70×35，中心 55,30</text>
+    <text x="695" y="970" font-size="13" fill="#b13b30">轮宽按 30 mm 预留；若实物宽度不同，先改轮心 X 再钻孔。</text>
+  </g>
+</svg>
