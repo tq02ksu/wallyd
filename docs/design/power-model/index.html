@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2311151b'/%3E%3Cpath d='M12 38h40M20 38V24h24v14M24 48h8M36 48h8' stroke='%235ad1c8' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <title>WALLY 供电、轮系与装配布局 · three.js</title>
+  <style>
+    :root {
+      --bg: #11151b;
+      --panel: rgba(18, 23, 31, 0.88);
+      --line: rgba(255, 255, 255, 0.12);
+      --text: #e8edf4;
+      --muted: #9aa7b8;
+      --accent: #5ad1c8;
+      --warn: #ffb45c;
+      --hot: #ff765f;
+      --cool: #65b6ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; overflow: hidden; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; }
+
+    .panel {
+      position: fixed; top: 18px; left: 18px; width: 336px; max-height: calc(100vh - 36px);
+      overflow: auto; background: var(--panel); backdrop-filter: blur(14px);
+      border: 1px solid var(--line); border-radius: 16px; padding: 16px 16px 14px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
+    }
+    .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .panel h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
+    .panel .sub { color: var(--muted); font-size: 11.5px; margin: 4px 0 14px; }
+    .section { margin-top: 14px; }
+    .section-title { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+      letter-spacing: .12em; margin-bottom: 8px; }
+    .steps { display: grid; gap: 6px; }
+    .step {
+      display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+      border: 1px solid var(--line); background: rgba(255,255,255,.035); color: var(--text);
+      border-radius: 10px; padding: 8px 10px; cursor: pointer; transition: .18s;
+    }
+    .step:hover { background: rgba(90,209,200,.10); border-color: rgba(90,209,200,.35); }
+    .step.active { background: rgba(90,209,200,.14); border-color: rgba(90,209,200,.6); }
+    .step .n { width: 20px; height: 20px; flex: 0 0 20px; border-radius: 50%;
+      display: grid; place-items: center; font-size: 10px; font-weight: 700;
+      background: rgba(255,255,255,.08); color: var(--muted); }
+    .step.active .n { background: var(--accent); color: #08211f; }
+    .step .t { font-size: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button.pill {
+      border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--text);
+      border-radius: 999px; padding: 7px 11px; cursor: pointer; font-size: 11.5px;
+    }
+    button.pill:hover { border-color: rgba(90,209,200,.5); }
+    button.pill.on { background: rgba(90,209,200,.16); border-color: rgba(90,209,200,.6); }
+    .notes { display: grid; gap: 8px; color: var(--muted); font-size: 11.5px; }
+    .note { border-left: 2px solid var(--line); padding-left: 9px; }
+    .note b { color: var(--text); font-weight: 600; }
+    .note.hot { border-color: var(--hot); }
+    .note.cool { border-color: var(--cool); }
+    .note.warn { border-color: var(--warn); }
+    .checklist { display: grid; gap: 5px; margin-top: 8px; }
+    .checklist label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; color: var(--muted); }
+    .checklist input { margin-top: 2px; accent-color: var(--accent); }
+    .checklist input:checked + span { color: var(--text); }
+    .step-hint {
+      margin-top: 10px; border: 1px solid rgba(90,209,200,.25); border-radius: 10px;
+      padding: 9px 10px; color: var(--text); background: rgba(90,209,200,.065); font-size: 11.5px;
+    }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .legend i { display: inline-block; width: 18px; height: 3px; border-radius: 2px;
+      vertical-align: middle; margin-right: 5px; }
+    a.pill { display: inline-flex; align-items: center; text-decoration: none; }
+    button:focus-visible, a:focus-visible, canvas:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 3px;
+    }
+    #panel-toggle { display: none; }
+    .panel.collapsed .sub, .panel.collapsed .section, .panel.collapsed .step-hint { display: none; }
+    .webgl-fallback {
+      position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+      padding: 32px; color: var(--text); background: var(--bg); line-height: 1.8;
+    }
+    .webgl-fallback a { color: var(--accent); }
+
+    #hint {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      color: var(--muted); font-size: 11px; background: rgba(10,13,18,.72);
+      border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px;
+      white-space: nowrap; pointer-events: none;
+    }
+    #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .label {
+      position: absolute; transform: translate(-50%, -50%);
+      background: rgba(10, 13, 18, .82); border: 1px solid rgba(255,255,255,.14);
+      border-radius: 8px; padding: 5px 8px; color: var(--text); font-size: 11px;
+      line-height: 1.35; white-space: pre; box-shadow: 0 6px 18px rgba(0,0,0,.25);
+    }
+    .label small { color: var(--muted); font-size: 10px; }
+    @media (max-width: 780px) {
+      .panel { width: calc(100vw - 24px); left: 12px; top: 12px; max-height: 46vh; }
+      #panel-toggle {
+        display: inline-flex; flex: 0 0 auto; border: 1px solid var(--line);
+        background: rgba(255,255,255,.06); color: var(--text); border-radius: 9px;
+        padding: 5px 8px; font-size: 11px; cursor: pointer;
+      }
+      .panel.collapsed { max-height: 76px; overflow: hidden; }
+      #hint { display: none; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="labels"></div>
+
+  <aside class="panel" aria-label="装配步骤、显示选项和安全检查">
+    <div class="panel-head">
+      <h1>WALLY 供电、轮系与装配布局</h1>
+      <button id="panel-toggle" type="button" aria-expanded="true" aria-controls="panel-content">收起控制面板</button>
+    </div>
+    <div class="sub">400×300×15 木底板 · 后驱 + 前万向轮 · 20V 工具电池/逆变器 · Mac mini 立式 · 双 TB6600 + ESP32</div>
+
+    <div id="panel-content">
+
+    <div class="step-hint" id="step-hint" role="status" aria-live="polite">400 × 300 × 15 mm 木底板；后部双驱动轮、前部内侧万向轮；先按施工图试装，不先钻全部孔。</div>
+
+    <div class="section">
+      <div class="section-title">装配步骤</div>
+      <div class="steps" id="steps"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="pill" id="play" type="button">▶ 播放装配</button>
+        <button class="pill" id="reset" type="button">重置</button>
+        <button class="pill" id="reset-view" type="button">复位视角</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">显示</div>
+      <div class="row">
+        <button class="pill on" id="toggle-air" type="button" aria-pressed="true">散热气流</button>
+        <button class="pill" id="toggle-gap" type="button" aria-pressed="false">间距包络</button>
+        <button class="pill on" id="toggle-labels" type="button" aria-pressed="true">标签</button>
+        <button class="pill" id="toggle-rotate" type="button" aria-pressed="false">自动旋转</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">布局要点</div>
+      <div class="notes">
+        <div class="note hot"><b>散热：</b>Mac mini 原底部散热面朝右外侧；双 TB6600 贴铝侧板；长条 12V 电源上方留空，工具逆变器后侧和顶部不遮挡。</div>
+        <div class="note cool"><b>轮系：</b>后部两台 42 电机经 GT2 20T→40T 驱动 Ø85 轮，减速比 1:2；200 mm/100T 带的理论中心距 69.71 mm，前部内侧为 Ø50 万向轮。</div>
+        <div class="note warn"><b>220V：</b>20V 工具电池从逆变器顶部 DC 输入；逆变器输出 220V 给 Mac mini 和 12V 5A 电源。AC 沿后缘与外缘走，避开电子盒和运动部件。</div>
+        <div class="note"><b>低压：</b>12V 先过保险座，再分给两台 TB6600；另经 12V→5V 模块供 PUL+/DIR+/ENA+ 共阳端。动力、信号单点星形接地，USB-C 连 Mac mini。</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">上电前检查</div>
+      <div class="checklist">
+        <label><input type="checkbox" /><span>驱动轮/万向轮三点着地，同步带张紧且两侧镜像</span></label>
+        <label><input type="checkbox" /><span>15 mm 木底板孔位已试装，M6 轮轴为光杆并配 696ZZ</span></label>
+        <label><input type="checkbox" /><span>12V 母线有保险，TB6600 旁有大电容，5V 光耦轨独立</span></label>
+        <label><input type="checkbox" /><span>总断电/硬件断电可切断能量，逆变器有软启动或预充</span></label>
+        <label><input type="checkbox" /><span>220V 插头、服务环、接地与 PE 路径检查完成</span></label>
+        <label><input type="checkbox" /><span>断电后才接电机相线；上电前不插拔 A+/A−/B+/B−</span></label>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">线缆图例</div>
+      <div class="legend">
+        <span><i style="background:#f0b44c"></i>220V AC：逆变器 → Mac / 12V</span>
+        <span><i style="background:#d24b45"></i>12V DC：电源 → 双驱动器</span>
+        <span><i style="background:#f3c969"></i>5V：TB6600 光耦共阳</span>
+        <span><i style="background:#4d8fe0"></i>信号：PUL / DIR / ENA</span>
+        <span><i style="background:#8b8f98"></i>电机：A+ / A− / B+ / B−</span>
+        <span><i style="background:#69c3ff"></i>USB-C：ESP32 → Mac mini</span>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      <a class="pill" href="./drill-plan.svg" target="_blank" rel="noopener">打开施工孔位图</a>
+      <a class="pill" href="./README.md">尺寸与装配说明</a>
+    </div>
+    </div>
+  </aside>
+
+  <div id="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 方向键 / ± 也可操作</div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
