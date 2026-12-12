@@ -6,8 +6,14 @@ import {
   BELT,
   CASTER,
   DRIVE,
+  FOOTPRINTS,
   PSU,
+  RIDE_HEIGHT,
+  SIDE_PLATE,
   beltMotorPosition,
+  centerOfMass,
+  supportLoads,
+  motorDeckClearance,
 } from './layout.js';
 
 const U = 0.1; // layout.js is millimetres; the three.js scene uses centimetres.
@@ -177,7 +183,7 @@ function addLabel(obj, html, yOffset = 0, minStep = 0, dx = 0, dy = 0, maxStep =
   labels.push({ el, obj, yOffset, minStep, dx, dy, maxStep });
 }
 
-addLabel(chassisLabelAnchor, '<b>底板 400 × 300 × 15 mm</b>\n木质板 · 离地 70 mm\n后驱双轮 + 前部万向轮', 2.4, 8, 0, 26, 8);
+addLabel(chassisLabelAnchor, `<b>底板 400 × 300 × 15 mm</b>\n木质板 · 离地 ${BASE.undersideY} mm（垫高 ${RIDE_HEIGHT.shim}）\n后驱双轮 + 前部万向轮`, 2.4, 8, 0, 26, 8);
 
 function isVisible(obj) {
   let node = obj;
@@ -199,10 +205,10 @@ function addPad(w, d, x, z) {
   pads.add(mesh);
 }
 
-addPad(20, 12, -10, -8.5); // power station
-addPad(9, 14, 15.5, 7.5); // mac mini vertical stand
-addPad(12.9, 17.4, -13.25, 6.0); // electronics box
-addPad(7.6, 19.6, PSU.x / 10, PSU.z / 10); // 12V laptop-brick PSU
+addPad(mm(FOOTPRINTS.powerStation.w + 20), mm(FOOTPRINTS.powerStation.d + 20), mm(FOOTPRINTS.powerStation.x), mm(FOOTPRINTS.powerStation.z)); // power station
+addPad(mm(FOOTPRINTS.macMini.w + 4), mm(FOOTPRINTS.macMini.d + 10), mm(FOOTPRINTS.macMini.x), mm(FOOTPRINTS.macMini.z)); // mac mini vertical stand
+addPad(mm(FOOTPRINTS.electronicsBox.w + 4), mm(FOOTPRINTS.electronicsBox.d + 4), mm(FOOTPRINTS.electronicsBox.x), mm(FOOTPRINTS.electronicsBox.z)); // electronics box
+addPad(mm(FOOTPRINTS.psu.w + 6), mm(FOOTPRINTS.psu.d + 6), mm(FOOTPRINTS.psu.x), mm(FOOTPRINTS.psu.z)); // 12V laptop-brick PSU
 
 // ---------------------------------------------------------------- running gear
 // Two rear wheels are belt-driven. The single front caster follows the chassis;
@@ -311,11 +317,11 @@ function makeDriveWheel(side) {
   motorShaft.position.set(side * mm(DRIVE.sidePlateX + 8), motorPosition.y, motorPosition.z);
   group.add(motorShaft);
 
-  const sidePlate = rbox(mm(DRIVE.sidePlateThickness), mm(60), mm(180), 0.08, '#aab2ba', { metalness: 0.8, roughness: 0.3 });
-  sidePlate.position.set(sidePlateX, mm(42.5) - mm(BASE.topY), mm(-5));
+  const sidePlate = rbox(mm(DRIVE.sidePlateThickness), mm(SIDE_PLATE.height), mm(SIDE_PLATE.length), 0.08, '#aab2ba', { metalness: 0.8, roughness: 0.3 });
+  sidePlate.position.set(sidePlateX, mm((SIDE_PLATE.bottomY + SIDE_PLATE.topY) / 2) - mm(BASE.topY), mm(SIDE_PLATE.centreZ));
   group.add(sidePlate);
-  const flange = rbox(mm(27), mm(3), mm(180), 0.06, '#969fa8', { metalness: 0.8, roughness: 0.34 });
-  flange.position.set(side * mm(185), -mm(1), mm(-5));
+  const flange = rbox(mm(27), mm(3), mm(SIDE_PLATE.length), 0.06, '#969fa8', { metalness: 0.8, roughness: 0.34 });
+  flange.position.set(side * mm(185), -mm(BASE.thickness) - mm(1.5), mm(SIDE_PLATE.centreZ));
   group.add(flange);
 
   return group;
@@ -326,21 +332,22 @@ for (const side of [-1, 1]) runningGear.add(makeDriveWheel(side));
 const caster = new THREE.Group();
 const casterX = mm(CASTER.x);
 const casterZ = mm(CASTER.z);
-const casterPlateY = -mm(1.5);
-caster.position.set(casterX, casterPlateY, casterZ);
-const casterMount = rbox(mm(CASTER.plateWidth), 0.3, mm(CASTER.plateDepth), 0.1, '#6e7882', { metalness: 0.65, roughness: 0.4 });
+caster.position.set(casterX, -mm(BASE.thickness), casterZ);
+const casterMount = rbox(mm(CASTER.plateWidth), mm(3), mm(CASTER.plateDepth), 0.1, '#6e7882', { metalness: 0.65, roughness: 0.4 });
+casterMount.position.y = -mm(1.5);
 caster.add(casterMount);
 for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
   const bolt = cyl(0.18, 0.18, 0.42, '#d4d9de', { metalness: 0.9, roughness: 0.25 }, 18);
-  bolt.position.set(sx * mm(CASTER.holeSpacing / 2), -0.05, sz * mm(CASTER.holeSpacing / 2));
+  bolt.position.set(sx * mm(CASTER.holeSpacing / 2), -mm(3.4), sz * mm(CASTER.holeSpacing / 2));
   caster.add(bolt);
 }
-const casterFork = rbox(1.0, 3.7, 1.2, 0.18, '#6d767f', { metalness: 0.68, roughness: 0.4 });
-casterFork.position.set(0, -2.0, 0);
+const casterForkHeight = mm(CASTER.overallHeight - CASTER.wheelDiameter / 2 - 3);
+const casterFork = rbox(1.0, casterForkHeight, 1.2, 0.18, '#6d767f', { metalness: 0.68, roughness: 0.4 });
+casterFork.position.set(0, -mm(3) - casterForkHeight / 2, 0);
 caster.add(casterFork);
-const casterWheel = cyl(mm(25), mm(25), 1.8, '#111317', { roughness: 0.92 }, 40);
+const casterWheel = cyl(mm(CASTER.wheelDiameter / 2), mm(CASTER.wheelDiameter / 2), 1.8, '#111317', { roughness: 0.92 }, 40);
 casterWheel.rotation.z = Math.PI / 2;
-casterWheel.position.set(0, -4.5, 0.7);
+casterWheel.position.set(0, -mm(CASTER.overallHeight - CASTER.wheelDiameter / 2), 0.7);
 caster.add(casterWheel);
 runningGear.add(caster);
 
@@ -349,7 +356,7 @@ addLabel(runningGear, '<b>后驱 + 前万向轮</b>\n2× Ø85 驱动轮 · 2× 4
 // ---------------------------------------------------------------- power station
 // 20V 工具电池约 18 × 10 × 6.5 cm；工具逆变器约 10 × 10 × 7 cm。
 const powerStation = new THREE.Group();
-powerStation.position.set(-10, 0, -8.5);
+powerStation.position.set(mm(FOOTPRINTS.powerStation.x), 0, mm(FOOTPRINTS.powerStation.z));
 
 // battery pack: heavy thing at the bottom
 const battery = rbox(18, 6.5, 10, 0.7, '#191b1f', { roughness: 0.82 });
@@ -497,7 +504,7 @@ addLabel(topInletLabel, '顶部 20V DC 电池输入', 2.0, 1, 50, -30, 1);
 // ---------------------------------------------------------------- Mac mini M4 (vertical)
 // 立式：占地 3.4 × 12.7 cm，高 12.7 cm；原底部散热面朝右外侧，前后接口保持可用。
 const mac = new THREE.Group();
-mac.position.set(15.5, 0, 7.5);
+mac.position.set(mm(FOOTPRINTS.macMini.x), 0, mm(FOOTPRINTS.macMini.z));
 
 const macStand = new THREE.Group();
 mac.add(macStand);
@@ -616,7 +623,7 @@ addLabel(psu, '<b>12V 5A 开关电源</b>\n19 × 7 × 3.5 cm · 纵向放置\n22
 // ---------------------------------------------------------------- aluminum electronics box
 // 侧立式铝盒：双 TB6600 贴在左侧铝板上（背板兼散热），ESP32-S3 固定在底板右侧。
 const ebox = new THREE.Group();
-ebox.position.set(-13.25, 0, 6.0);
+ebox.position.set(mm(FOOTPRINTS.electronicsBox.x), 0, mm(FOOTPRINTS.electronicsBox.z));
 
 const boxBase = rbox(12.5, 0.5, 17, 0.2, '#9aa3ad', { metalness: 0.72, roughness: 0.35 });
 boxBase.position.y = 0.7;
@@ -865,8 +872,8 @@ function setGroupOpacity(group, value) {
 const acCables = new THREE.Group();
 acCables.visible = false;
 acCables.add(makeCable([
-  [-10.7, 10.4, -3.4],
-  [-10.0, 9.0, -14.2],
+  [-6.7, 10.4, -2.7],
+  [-6.0, 9.0, -14.2],
   [17.0, 6.0, -14.2],
   [19.0, 4.0, -14.0],
   [19.0, 2.8, -5.0],
@@ -876,13 +883,13 @@ acCables.add(makeCable([
 ], '#f0b44c', 0.24));
 
 acCables.add(makeCable([
-  [-14.3, 10.4, -3.4],
+  [-10.3, 10.4, -2.7],
   [-18.8, 9.0, -5.0],
   [-19.2, 8.0, -14.2],
   [-10.0, 7.5, -14.2],
-  [5.5, 4.0, -14.2],
-  [6.2, 2.0, -9.0],
-  [5.5, 1.75, -6.57],
+  [7.2, 4.0, -14.2],
+  [7.9, 2.0, -9.0],
+  [7.2, 1.75, -5.57],
 ], '#f0b44c', 0.24));
 
 chassis.add(acCables);
@@ -893,7 +900,7 @@ dcCables.visible = false;
 
 // 12V PSU -> fuse/distribution -> both drivers and the 5V opto rail.
 dcCables.add(makeCable([
-  [1.95, 1.75, 3.0],
+  [3.64, 1.75, 4.0],
   [-1.0, 1.5, 2.0],
   [-6.5, 1.25, 0.5],
   [-8.8, 1.25, -0.6],
@@ -996,13 +1003,28 @@ function addClearance(cx, cy, cz, w, h, d) {
   clearance.add(edges);
 }
 
-addClearance(-10, 8.0, -8.5, 22, 17, 13);
+addClearance(-6, 8.0, -7.8, 22, 17, 13);
 addClearance(15.5, 7.5, 7.5, 12, 15, 15);
 addClearance(-13.25, 6.0, 6.0, 14.5, 14, 19);
-addClearance(5.5, 2.6, 3.0, 8.0, 6.0, 20.0);
+addClearance(7.2, 2.6, 4.0, 8.0, 6.0, 20.0);
 addClearance(-22.5, -4.25, -3.0, 6.0, 9.5, 10.0);
 addClearance(22.5, -4.25, -3.0, 6.0, 9.5, 10.0);
 addClearance(0, -3.4, 11.0, 5.2, 7.2, 5.2);
+
+// Estimated centre of mass and support loads, from the same footprints as the layout.
+const com = centerOfMass();
+const loads = supportLoads(com);
+const cogAnchor = new THREE.Object3D();
+cogAnchor.position.set(mm(com.x), 0.45, mm(com.z));
+chassis.add(cogAnchor);
+const cogRing = new THREE.Mesh(
+  new THREE.TorusGeometry(1.4, 0.07, 8, 48),
+  material('#ffb45c', { roughness: 0.35, metalness: 0.1 })
+);
+cogRing.rotation.x = -Math.PI / 2;
+cogRing.position.set(mm(com.x), 0.45, mm(com.z));
+chassis.add(cogRing);
+addLabel(cogAnchor, `<b>估算重心</b>\n万向轮 ${(loads.caster * 100).toFixed(0)}% · 左/右 ${(loads.left * 100).toFixed(0)}/${(loads.right * 100).toFixed(0)}\n电机间隙 ${motorDeckClearance()} mm（实测堆叠）`, 4.0, 8, 0, -20, 8);
 
 const airflow = new THREE.Group();
 chassis.add(airflow);

@@ -10,8 +10,15 @@ import {
   DRIVE,
   FOOTPRINTS,
   HOLES,
+  MOTOR,
+  RIDE_HEIGHT,
+  SIDE_PLATE,
+  WEIGHT_TARGET,
   beltCenterDistance,
   beltPitchLength,
+  centerOfMass,
+  motorDeckClearance,
+  supportLoads,
 } from '../../docs/design/power-model/layout.js';
 import { renderDrillPlanSvg } from '../../docs/design/power-model/drawing.js';
 
@@ -34,7 +41,10 @@ function close(actual, expected, tolerance) {
 
 console.log('— mechanical dimensions');
 check('400 x 300 mm base is 15 mm thick', BASE.width === 400 && BASE.depth === 300 && BASE.thickness === 15);
-check('base underside sits at the 70 mm caster plane', BASE.undersideY === 70 && CASTER.overallHeight === 70);
+check('measured 63 mm underside plus 15 mm shim reaches the 78 mm target', RIDE_HEIGHT.measuredUndersideY + RIDE_HEIGHT.shim === RIDE_HEIGHT.targetUndersideY && BASE.undersideY === RIDE_HEIGHT.targetUndersideY);
+check('caster overall height matches the raised deck underside', CASTER.overallHeight === BASE.undersideY);
+check('side plate reaches the deck underside', SIDE_PLATE.topY === BASE.undersideY && close(SIDE_PLATE.height, SIDE_PLATE.topY - SIDE_PLATE.bottomY, 0.01));
+check('motor stack keeps at least 20 mm deck clearance', motorDeckClearance() >= MOTOR.minDeckClearance, `${motorDeckClearance()} mm`);
 check('two driven wheels share one rear axle line', DRIVE.motors === 2 && DRIVE.wheels === 2 && DRIVE.z === -30);
 check('drive wheel diameter and axle are the requested sizes', DRIVE.wheelDiameter === 85 && DRIVE.axleDiameter === 6);
 check('one passive caster is centred forward of the drive axle', CASTER.count === 1 && CASTER.x === 0 && CASTER.z === 110);
@@ -71,6 +81,15 @@ for (const [name, points] of Object.entries(HOLES)) {
     check(`${name} hole ${point.label ?? `${point.x},${point.z}`} stays on the deck`, Math.abs(point.x) < halfW && Math.abs(point.z) < halfD);
   }
 }
+
+console.log('— weight balance (estimated)');
+const com = centerOfMass();
+const loads = supportLoads(com);
+check('estimated CoM stays within ±40 mm laterally', Math.abs(com.x) <= WEIGHT_TARGET.maxAbsComX, `${com.x.toFixed(1)} mm`);
+check('estimated caster load stays between 15% and 35%', loads.caster >= WEIGHT_TARGET.casterLoadMin && loads.caster <= WEIGHT_TARGET.casterLoadMax, `${(loads.caster * 100).toFixed(1)}%`);
+check('estimated left/right rear load delta is at most 10%', Math.abs(loads.left - loads.right) <= WEIGHT_TARGET.maxWheelLoadDelta, `${(loads.left * 100).toFixed(1)} / ${(loads.right * 100).toFixed(1)}`);
+check('estimated CoM stays inside the three-wheel support triangle', loads.caster > 0 && loads.caster < 1 && loads.left > 0 && loads.right > 0);
+check('motor measured stack matches body plus bracket', MOTOR.measuredStackTopY === MOTOR.bodyHeight + MOTOR.bracketLift);
 
 console.log('— construction drawing');
 const drawing = readFileSync(path.join(ROOT, 'docs/design/power-model/drill-plan.svg'), 'utf8');
