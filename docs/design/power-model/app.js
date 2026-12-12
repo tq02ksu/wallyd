@@ -45,10 +45,10 @@ scene.background = new THREE.Color('#11151b');
 scene.fog = new THREE.Fog('#11151b', 150, 290);
 
 const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 600);
-camera.position.set(52, 47, 66);
+camera.position.set(46, 44, 70);
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(-8, 8.5, 0);
+controls.target.set(0, 8.5, 0);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.minDistance = 30;
@@ -94,7 +94,7 @@ const grid = new THREE.GridHelper(120, 24, 0x343c47, 0x272d35);
 grid.position.y = 0.02;
 scene.add(grid);
 
-// ---------------------------------------------------------------- wooden chassis 400 x 300 x 15 mm
+// ---------------------------------------------------------------- wooden chassis 300 x 400 x 15 mm (portrait)
 const chassis = new THREE.Group();
 chassis.position.y = mm(BASE.topY);
 scene.add(chassis);
@@ -112,7 +112,7 @@ chassis.add(edge);
 
 // front edge label
 const chassisLabelAnchor = new THREE.Object3D();
-chassisLabelAnchor.position.set(0, 0.1, 14.2);
+chassisLabelAnchor.position.set(0, 0.1, mm(BASE.depth / 2 - 0.8));
 chassis.add(chassisLabelAnchor);
 
 
@@ -183,7 +183,7 @@ function addLabel(obj, html, yOffset = 0, minStep = 0, dx = 0, dy = 0, maxStep =
   labels.push({ el, obj, yOffset, minStep, dx, dy, maxStep });
 }
 
-addLabel(chassisLabelAnchor, `<b>底板 400 × 300 × 15 mm</b>\n木质板 · 离地 ${BASE.undersideY} mm（垫高 ${RIDE_HEIGHT.shim}）\n后驱双轮 + 前部万向轮`, 2.4, 8, 0, 26, 8);
+addLabel(chassisLabelAnchor, `<b>底板 300 × 400 × 15 mm</b>\n纵向布置 · 轴距 ${DRIVE.axleToCaster} / 轮距 ${DRIVE.track}\n离地 ${BASE.undersideY} mm（垫高 ${RIDE_HEIGHT.shim}）· 后驱双轮 + 前万向轮`, 2.4, 8, 0, 30, 8);
 
 function isVisible(obj) {
   let node = obj;
@@ -205,10 +205,9 @@ function addPad(w, d, x, z) {
   pads.add(mesh);
 }
 
-addPad(mm(FOOTPRINTS.powerStation.w + 20), mm(FOOTPRINTS.powerStation.d + 20), mm(FOOTPRINTS.powerStation.x), mm(FOOTPRINTS.powerStation.z)); // power station
-addPad(mm(FOOTPRINTS.macMini.w + 4), mm(FOOTPRINTS.macMini.d + 10), mm(FOOTPRINTS.macMini.x), mm(FOOTPRINTS.macMini.z)); // mac mini vertical stand
-addPad(mm(FOOTPRINTS.electronicsBox.w + 4), mm(FOOTPRINTS.electronicsBox.d + 4), mm(FOOTPRINTS.electronicsBox.x), mm(FOOTPRINTS.electronicsBox.z)); // electronics box
-addPad(mm(FOOTPRINTS.psu.w + 6), mm(FOOTPRINTS.psu.d + 6), mm(FOOTPRINTS.psu.x), mm(FOOTPRINTS.psu.z)); // 12V laptop-brick PSU
+addPad(mm(FOOTPRINTS.powerStation.w + 20), mm(FOOTPRINTS.powerStation.d + 20), mm(FOOTPRINTS.powerStation.x), mm(FOOTPRINTS.powerStation.z)); // power station over the rear axle
+addPad(mm(FOOTPRINTS.macMini.w + 4), mm(FOOTPRINTS.macMini.d + 10), mm(FOOTPRINTS.macMini.x), mm(FOOTPRINTS.macMini.z)); // mac mini vertical stand, front right
+addPad(mm(FOOTPRINTS.electronicsBox.w + 4), mm(FOOTPRINTS.electronicsBox.d + 4), mm(FOOTPRINTS.electronicsBox.x), mm(FOOTPRINTS.electronicsBox.z)); // electronics box, front left
 
 // ---------------------------------------------------------------- running gear
 // Two rear wheels are belt-driven. The single front caster follows the chassis;
@@ -285,9 +284,9 @@ function makeDriveWheel(side) {
     group.add(tread);
   }
 
-  const axle = cyl(mm(DRIVE.axleDiameter / 2), mm(DRIVE.axleDiameter / 2), mm(58), '#d8dde2', { metalness: 0.9, roughness: 0.24 }, 20);
+  const axle = cyl(mm(DRIVE.axleDiameter / 2), mm(DRIVE.axleDiameter / 2), mm(42), '#d8dde2', { metalness: 0.9, roughness: 0.24 }, 20);
   axle.rotation.z = Math.PI / 2;
-  axle.position.set(mm(side * 218), wheelY, wheelZ);
+  axle.position.set(side * mm(DRIVE.sidePlateX + 20.5), wheelY, wheelZ);
   group.add(axle);
 
   const bearing = cyl(mm(7.5), mm(7.5), mm(5), '#7b858f', { metalness: 0.82, roughness: 0.3 }, 28);
@@ -321,7 +320,7 @@ function makeDriveWheel(side) {
   sidePlate.position.set(sidePlateX, mm((SIDE_PLATE.bottomY + SIDE_PLATE.topY) / 2) - mm(BASE.topY), mm(SIDE_PLATE.centreZ));
   group.add(sidePlate);
   const flange = rbox(mm(27), mm(3), mm(SIDE_PLATE.length), 0.06, '#969fa8', { metalness: 0.8, roughness: 0.34 });
-  flange.position.set(side * mm(185), -mm(BASE.thickness) - mm(1.5), mm(SIDE_PLATE.centreZ));
+  flange.position.set(side * mm(DRIVE.sidePlateX - 13.5), -mm(BASE.thickness) - mm(1.5), mm(SIDE_PLATE.centreZ));
   group.add(flange);
 
   return group;
@@ -491,7 +490,7 @@ chassis.add(powerStation);
 
 addLabel(
   powerStation,
-  '<b>20V 工具电池 + 逆变器</b>\n电池 18 × 10 · 逆变器 10 × 10\n顶部 DC 输入 → 前部 220V 输出',
+  '<b>20V 工具电池 + 逆变器</b>\n电池 18 × 10 · 逆变器 10 × 10\n居中压在后轴上方 · 220V 朝前',
   17.5,
   1,
   -100,
@@ -579,46 +578,56 @@ for (const x of inletPins) {
 }
 
 chassis.add(mac);
-addLabel(mac, '<b>Mac mini M4 · 立式</b>\n12.7 × 12.7 × 3.5 cm\n占地 3.4 × 12.7 · 底部散热朝外', 15.0, 2, 70, -20, 2);
+addLabel(mac, `<b>Mac mini M4 · 立式</b>\n12.7 × 12.7 × 3.5 cm\n右前支架 · 底部散热朝外`, 15.0, 2, 70, -20, 2);
 
-// ---------------------------------------------------------------- 12V PSU
-// 老式笔记本电源大小的长条 12V 5A 开关电源：190 × 70 × 35 mm。
+// ---------------------------------------------------------------- 12V PSU (under the deck)
+// 190 × 70 × 35 mm brick, mounted under the deck with the vent face down.
+// Long axis runs left-to-right; AC enters on -X and DC leaves on +X.
 const psu = new THREE.Group();
-psu.position.set(PSU.x / 10, 0, PSU.z / 10);
+psu.position.set(mm(PSU.x), -mm(BASE.thickness), mm(PSU.z));
 
 const psuBody = rbox(PSU.width / 10, PSU.height / 10, PSU.depth / 10, 0.42, '#15171b', { roughness: 0.8, metalness: 0.08 });
-psuBody.position.y = PSU.height / 20;
+psuBody.position.y = -PSU.height / 20;
 psu.add(psuBody);
 
 for (let i = 0; i < 9; i++) {
-  const slot = box(6.1, 0.05, 0.22, '#07090c');
-  slot.position.set(0, 3.54, -7.5 + i * 1.8);
+  const slot = box(0.22, 0.05, 6.1, '#07090c');
+  slot.position.set(-7.5 + i * 1.8, -PSU.height / 10 - 0.02, 0);
   psu.add(slot);
 }
 
 const psuBadge = textPlane('12V 5A', 4.2, 1.2, {
   bg: '#1d2026', fg: '#d7dce4', font: '600 64px -apple-system, BlinkMacSystemFont, sans-serif',
 });
-psuBadge.rotation.x = -Math.PI / 2;
-psuBadge.position.set(-1.0, 3.57, 2.4);
+psuBadge.position.set(0, -PSU.height / 20, PSU.depth / 20 + 0.06);
 psu.add(psuBadge);
 
 const psuLed = cyl(0.11, 0.11, 0.06, '#63d6ff', { metalness: 0.2, roughness: 0.3 });
-psuLed.rotation.x = -Math.PI / 2;
-psuLed.position.set(2.5, 3.6, -6.4);
+psuLed.rotation.z = Math.PI / 2;
+psuLed.position.set(PSU.width / 20 - 1.2, -PSU.height / 20, PSU.depth / 20 - 0.05);
 psu.add(psuLed);
 
-const psuAcInlet = rbox(2.4, 1.2, 0.14, 0.1, '#080a0d');
-psuAcInlet.position.set(0, 1.75, -9.57);
+const psuAcInlet = rbox(0.14, 1.2, 2.4, 0.1, '#080a0d');
+psuAcInlet.position.set(-PSU.width / 20 - 0.03, -PSU.height / 20, 0);
 psu.add(psuAcInlet);
 
 const psuDcJack = cyl(0.34, 0.34, 0.12, '#0a0c10');
 psuDcJack.rotation.z = Math.PI / 2;
-psuDcJack.position.set(-3.56, 1.75, 0);
+psuDcJack.position.set(PSU.width / 20 + 0.03, -PSU.height / 20, 0);
 psu.add(psuDcJack);
 
+// two straps tie the brick to the deck underside
+for (const xStrap of [-7, 7]) {
+  const strap = rbox(0.5, 4.0, PSU.depth / 10 + 0.8, 0.08, '#8b939c', { metalness: 0.65, roughness: 0.42 });
+  strap.position.set(xStrap, -PSU.height / 20, 0);
+  psu.add(strap);
+}
+
 chassis.add(psu);
-addLabel(psu, '<b>12V 5A 开关电源</b>\n19 × 7 × 3.5 cm · 纵向放置\n220V AC → 12V DC', 5.0, 3, 0, -55, 3);
+const psuLabelAnchor = new THREE.Object3D();
+psuLabelAnchor.position.set(mm(PSU.x), 0.15, mm(PSU.z));
+chassis.add(psuLabelAnchor);
+addLabel(psuLabelAnchor, '<b>12V 5A 开关电源 · 底板下</b>\n19 × 7 × 3.5 cm · 倒装\nAC 入口朝左 · DC 出口朝右', 1.5, 3, 0, -55, 3);
 
 // ---------------------------------------------------------------- aluminum electronics box
 // 侧立式铝盒：双 TB6600 贴在左侧铝板上（背板兼散热），ESP32-S3 固定在底板右侧。
@@ -782,7 +791,7 @@ for (const z of [3.2, 4.3]) {
   ebox.add(capacitor);
 }
 
-addLabel(ebox, '<b>铝制电子盒</b>\n双 TB6600 固定 · 侧板散热\n保险座 → 12V→5V 光耦轨\n母线电容 · 单点星形接地 · 总断电', 12.0, 4, 40, -40, 4);
+addLabel(ebox, '<b>铝制电子盒 · 左前</b>\n双 TB6600 固定 · 侧板散热\n保险座 → 12V→5V 光耦轨\n母线电容 · 单点星形接地 · 总断电', 12.0, 4, 40, -40, 4);
 
 // ---------------------------------------------------------------- ESP32-S3
 const esp32 = new THREE.Group();
@@ -868,28 +877,29 @@ function setGroupOpacity(group, value) {
   });
 }
 
-// 220V: tool inverter AC outlets -> Mac mini / long-strip 12V PSU.
+// 220V: tool inverter AC outlets -> Mac mini / under-deck 12V PSU.
 const acCables = new THREE.Group();
 acCables.visible = false;
 acCables.add(makeCable([
-  [-6.7, 10.4, -2.7],
-  [-6.0, 9.0, -14.2],
-  [17.0, 6.0, -14.2],
-  [19.0, 4.0, -14.0],
-  [19.0, 2.8, -5.0],
-  [18.8, 2.8, 0.0],
-  [16.5, 2.8, 0.94],
-  [15.5, 2.8, 0.94],
+  [-4.3, 10.4, -5.4],
+  [-2.0, 9.6, -9.0],
+  [3.0, 8.5, -14.0],
+  [11.0, 5.5, -14.0],
+  [13.0, 3.5, -8.0],
+  [12.5, 2.8, -1.5],
+  [10.0, 2.8, -0.3],
+  [8.0, 2.8, -0.06],
 ], '#f0b44c', 0.24));
 
 acCables.add(makeCable([
-  [-10.3, 10.4, -2.7],
-  [-18.8, 9.0, -5.0],
-  [-19.2, 8.0, -14.2],
-  [-10.0, 7.5, -14.2],
-  [7.2, 4.0, -14.2],
-  [7.9, 2.0, -9.0],
-  [7.2, 1.75, -5.57],
+  [-0.7, 10.4, -5.4],
+  [-5.0, 9.5, -11.0],
+  [-12.0, 7.0, -15.0],
+  [-14.0, 4.0, -10.0],
+  [-14.0, -1.0, -3.0],
+  [-12.0, -3.0, 1.0],
+  [-10.0, -3.25, 2.5],
+  [-9.5, -3.25, 3.0],
 ], '#f0b44c', 0.24));
 
 chassis.add(acCables);
@@ -900,80 +910,82 @@ dcCables.visible = false;
 
 // 12V PSU -> fuse/distribution -> both drivers and the 5V opto rail.
 dcCables.add(makeCable([
-  [3.64, 1.75, 4.0],
-  [-1.0, 1.5, 2.0],
-  [-6.5, 1.25, 0.5],
-  [-8.8, 1.25, -0.6],
+  [9.5, -3.25, 3.0],
+  [10.0, -3.7, 0.0],
+  [5.0, -3.7, -2.5],
+  [-2.0, -3.7, -2.5],
+  [-4.5, -1.2, -1.0],
+  [-3.55, 1.15, -0.1],
 ], '#d24b45', 0.18));
 
 dcCables.add(makeCable([
-  [-8.8, 1.25, -0.6],
-  [-10.5, 1.8, 0.2],
-  [-13.0, 2.2, 0.7],
-  [-14.18, 2.55, 1.1],
+  [-3.55, 1.15, -0.1],
+  [-5.5, 1.8, 0.5],
+  [-8.0, 2.2, 1.1],
+  [-9.55, 2.55, 1.6],
 ], '#d24b45', 0.18));
 
 dcCables.add(makeCable([
-  [-8.8, 1.25, -0.6],
-  [-10.2, 1.8, 2.8],
-  [-13.0, 2.2, 6.5],
-  [-14.18, 2.55, 7.4],
+  [-3.55, 1.15, -0.1],
+  [-5.5, 1.6, 3.0],
+  [-8.0, 2.2, 6.5],
+  [-9.55, 2.55, 7.9],
 ], '#d24b45', 0.18));
 
 dcCables.add(makeCable([
-  [-8.8, 1.45, 6.8],
-  [-11.5, 2.5, 4.6],
-  [-13.6, 5.1, 1.7],
+  [-3.55, 1.45, 7.3],
+  [-6.0, 2.5, 4.5],
+  [-8.5, 5.1, 2.0],
 ], '#f3c969', 0.12));
 
 dcCables.add(makeCable([
-  [-8.8, 1.45, 6.8],
-  [-11.7, 2.8, 7.0],
-  [-13.8, 5.1, 7.1],
+  [-3.55, 1.45, 7.3],
+  [-6.0, 2.8, 7.3],
+  [-8.5, 5.1, 8.0],
 ], '#f3c969', 0.12));
 
 // Motor phases leave the box and run down the protected underside to the two motors.
 dcCables.add(makeCable([
-  [-14.18, 4.5, 1.1],
-  [-15.5, 0.5, -1.0],
-  [-17.0, -4.0, -1.0],
-  [-17.4, -8.2, 3.0],
-  [-17.45, -8.25, 3.97],
+  [-9.55, 4.5, 1.6],
+  [-12.0, 1.0, -1.0],
+  [-13.0, -4.0, -5.0],
+  [-12.5, -5.0, -5.0],
+  [-12.5, -5.05, -4.03],
 ], '#8b8f98', 0.14));
 
 dcCables.add(makeCable([
-  [-14.18, 4.5, 7.4],
-  [-13.0, -0.5, 8.0],
-  [-8.0, -5.0, 8.0],
-  [8.0, -6.5, 8.0],
-  [17.0, -8.2, 5.0],
-  [17.45, -8.25, 3.97],
+  [-9.55, 4.5, 7.9],
+  [-12.0, 1.0, 9.0],
+  [-8.0, -4.0, 11.0],
+  [8.0, -4.0, 11.0],
+  [12.5, -5.0, 0.0],
+  [12.5, -5.05, -4.03],
 ], '#8b8f98', 0.14));
 
 // PUL/DIR/ENA -> ESP32 (separate from motor)
 dcCables.add(makeCable([
-  [-14.18, 7.0, 1.1],
-  [-13.5, 4.0, 2.8],
-  [-11.8, 2.1, 4.8],
-  [-11.0, 2.05, 5.05],
+  [-9.55, 7.0, 1.6],
+  [-10.5, 4.5, 3.2],
+  [-10.75, 2.1, 4.8],
+  [-10.75, 2.05, 5.05],
 ], '#4d8fe0', 0.15));
 
 dcCables.add(makeCable([
-  [-14.18, 7.0, 7.4],
-  [-13.5, 4.0, 6.8],
-  [-11.5, 2.1, 5.4],
-  [-10.5, 2.05, 5.05],
+  [-9.55, 7.0, 7.9],
+  [-10.5, 4.5, 6.6],
+  [-10.75, 2.1, 6.6],
+  [-10.75, 2.05, 6.95],
 ], '#4d8fe0', 0.15));
 
 // ESP32-S3 <-> Mac mini front USB-C, along the front edge.
 dcCables.add(makeCable([
   [-10.75, 1.78, 7.45],
-  [-9.0, 1.9, 13.9],
+  [-8.0, 1.9, 13.9],
   [0.0, 1.7, 14.4],
-  [8.0, 1.5, 14.45],
-  [13.0, 2.5, 14.5],
-  [15.2, 5.2, 14.4],
-  [15.5, 5.6, 13.94],
+  [6.0, 1.5, 14.45],
+  [8.0, 3.0, 14.0],
+  [8.0, 5.0, 13.4],
+  [8.0, 5.6, 12.88],
 ], '#69c3ff', 0.12));
 
 chassis.add(dcCables);
@@ -1003,13 +1015,13 @@ function addClearance(cx, cy, cz, w, h, d) {
   clearance.add(edges);
 }
 
-addClearance(-6, 8.0, -7.8, 22, 17, 13);
-addClearance(15.5, 7.5, 7.5, 12, 15, 15);
-addClearance(-13.25, 6.0, 6.0, 14.5, 14, 19);
-addClearance(7.2, 2.6, 4.0, 8.0, 6.0, 20.0);
-addClearance(-22.5, -4.25, -3.0, 6.0, 9.5, 10.0);
-addClearance(22.5, -4.25, -3.0, 6.0, 9.5, 10.0);
-addClearance(0, -3.4, 11.0, 5.2, 7.2, 5.2);
+addClearance(-2, 8.0, -10.5, 22, 17, 13);
+addClearance(8.0, 7.5, 6.5, 10, 15, 14);
+addClearance(-8.0, 6.0, 6.5, 14.5, 14, 19);
+addClearance(0, -3.25, 3.0, 20, 4, 8);
+addClearance(-17.5, -5.05, -11.0, 6.0, 9.5, 10.0);
+addClearance(17.5, -5.05, -11.0, 6.0, 9.5, 10.0);
+addClearance(0, -5.4, 16.0, 5.2, 7.8, 5.2);
 
 // Estimated centre of mass and support loads, from the same footprints as the layout.
 const com = centerOfMass();
@@ -1049,20 +1061,20 @@ const HOT = '#ff765f';
 const COOL = '#65b6ff';
 
 // Mac mini vertical: side intake, rear exhaust
-arrow([18.6, 7.3, 7.5], [-1, 0, 0], 1.6, COOL);
-arrow([15.5, 7.3, 1.0], [0, 0, -1], 6.0, HOT);
+arrow([11.1, 7.3, 6.5], [-1, 0, 0], 1.6, COOL);
+arrow([8.0, 7.3, 0.0], [0, 0, -1], 6.0, HOT);
 
-// PSU: heat rises
-arrow([3.5, 4.0, 0.0], [0, 1, 0], 4.0, HOT);
-arrow([7.5, 4.0, 6.0], [0, 1, 0], 3.0, HOT);
+// PSU is under the deck; show heat leaving sideways at both ends.
+arrow([10.0, -4.0, 3.0], [1, 0, 0], 3.0, HOT);
+arrow([-10.0, -4.0, 3.0], [-1, 0, 0], 3.0, HOT);
 
 // drivers: aluminum side plate spreads heat
-arrow([-16.0, 10.8, 2.85], [0, 1, 0], 4.5, HOT);
-arrow([-16.0, 10.8, 9.15], [0, 1, 0], 4.0, HOT);
+arrow([-12.5, 10.8, 3.35], [0, 1, 0], 4.5, HOT);
+arrow([-12.5, 10.8, 9.65], [0, 1, 0], 4.0, HOT);
 
 // inverter: vents
-arrow([-14.0, 14.1, -8.5], [0, 1, 0], 5.0, HOT);
-arrow([-10.5, 14.1, -8.5], [0, 1, 0], 4.0, HOT);
+arrow([-7.0, 14.1, -12.9], [0, 1, 0], 5.0, HOT);
+arrow([-3.0, 14.1, -12.9], [0, 1, 0], 4.0, HOT);
 
 // ---------------------------------------------------------------- assembly state
 const target = (group) => group.position.clone();
@@ -1081,13 +1093,13 @@ for (const d of devices) {
 }
 
 const steps = [
-  { title: '底板 + 后驱 / 前万向轮', hint: '400 × 300 × 15 mm 木底板；后部双驱动轮、前部内侧万向轮；先按施工图试装，不先钻全部孔。' },
-  { title: '20V 工具电池 + 逆变器', hint: '20V 工具电池在下、工具逆变器在上；电池 DC 从顶部进入逆变器，220V 从逆变器前部输出。' },
-  { title: 'Mac mini M4', hint: '立式放在右侧支架；原底部散热面朝右外侧，前后 USB-C 保持可插拔。' },
-  { title: '12V 5A 开关电源', hint: '190 × 70 × 35 mm 长条电源纵向放中部；AC 入口朝后，DC 出口朝左。' },
-  { title: '电子盒 + 双 TB6600', hint: '两只 TB6600 贴铝侧板散热；12V 先过保险座，再由 12V→5V 模块供光耦共阳。' },
+  { title: '底板 + 后驱 / 前万向轮', hint: '300 × 400 × 15 mm 木底板纵向布置；轴距 270、轮距 350；先按施工图试装，不先钻全部孔。' },
+  { title: '20V 工具电池 + 逆变器', hint: '电池居中压在后轴上方，逆变器在上；电池 DC 从顶部进入逆变器，220V 从逆变器前部输出。' },
+  { title: 'Mac mini M4', hint: '立式放在右前支架；原底部散热面朝右外侧，前后 USB-C 保持可插拔。' },
+  { title: '12V 5A 开关电源', hint: '190 × 70 × 35 mm 电源倒装在底板下方，长边左右向；AC 入口朝左，DC 出口朝右。' },
+  { title: '电子盒 + 双 TB6600', hint: '电子盒放左前，两只 TB6600 贴铝侧板散热；12V 先过保险座，再由 12V→5V 模块供光耦共阳。' },
   { title: 'ESP32-S3', hint: 'ESP32 固定在电子盒底板；USB-C 朝前，PUL/DIR/ENA 与电机线分开走。' },
-  { title: '接 220V', hint: '工具逆变器输出分别接 Mac mini 与 12V 电源；AC 沿后缘和外缘走，避开电子盒，留服务环。' },
+  { title: '接 220V', hint: '工具逆变器输出分别接 Mac mini 与底板下的 12V 电源；AC 沿后缘和外缘走，避开电子盒，留服务环。' },
   { title: '接 12V / 电机 / 信号 / USB', hint: '12V 经保险后分给两台驱动器；电机三相线走底盘下侧；信号、USB 与动力线分开。' },
   { title: '上电前检查', hint: '确认保险、总断电、极性、星形接地、同步带张紧、无热插拔电机线；先空载测，再接触地面。' },
 ];
@@ -1210,8 +1222,8 @@ function resetAssembly() {
 document.getElementById('play').addEventListener('click', playAssembly);
 document.getElementById('reset').addEventListener('click', resetAssembly);
 document.getElementById('reset-view').addEventListener('click', () => {
-  camera.position.set(52, 47, 66);
-  controls.target.set(-8, 8.5, 0);
+  camera.position.set(46, 44, 70);
+  controls.target.set(0, 8.5, 0);
   controls.update();
 });
 

@@ -128,11 +128,11 @@
       <h1>WALLY 供电、轮系与装配布局</h1>
       <button id="panel-toggle" type="button" aria-expanded="true" aria-controls="panel-content">收起控制面板</button>
     </div>
-    <div class="sub">400×300×15 木底板 · 后驱 + 前万向轮 · 20V 工具电池/逆变器 · Mac mini 立式 · 双 TB6600 + ESP32</div>
+    <div class="sub">300×400×15 木底板纵向 · 轴距 270 / 轮距 350 · 20V 电池居中 · 12V 电源底板下 · Mac mini 立式 · 双 TB6600 + ESP32</div>
 
     <div id="panel-content">
 
-    <div class="step-hint" id="step-hint" role="status" aria-live="polite">400 × 300 × 15 mm 木底板；后部双驱动轮、前部内侧万向轮；先按施工图试装，不先钻全部孔。</div>
+    <div class="step-hint" id="step-hint" role="status" aria-live="polite">300 × 400 × 15 mm 木底板纵向布置；轴距 270、轮距 350；先按施工图试装，不先钻全部孔。</div>
 
     <div class="section">
       <div class="section-title">装配步骤</div>
@@ -157,9 +157,9 @@
     <div class="section">
       <div class="section-title">布局要点</div>
       <div class="notes">
-        <div class="note hot"><b>散热：</b>Mac mini 原底部散热面朝右外侧；双 TB6600 贴铝侧板；长条 12V 电源上方留空，工具逆变器后侧和顶部不遮挡。</div>
-        <div class="note cool"><b>轮系：</b>后部两台 42 电机经 GT2 20T→40T 驱动 Ø85 轮，减速比 1:2；200 mm/100T 带的理论中心距 69.71 mm，前部内侧为 Ø50 万向轮。</div>
-        <div class="note warn"><b>220V：</b>20V 工具电池从逆变器顶部 DC 输入；逆变器输出 220V 给 Mac mini 和 12V 5A 电源。AC 沿后缘与外缘走，避开电子盒和运动部件。</div>
+        <div class="note hot"><b>散热：</b>Mac mini 原底部散热面朝右外侧；双 TB6600 贴铝侧板；12V 电源倒装底板下方、通风面朝下，工具逆变器后侧和顶部不遮挡。</div>
+        <div class="note cool"><b>轮系：</b>纵向底盘轴距 270、轮距 350；后部两台 42 电机经 GT2 20T→40T 驱动 Ø85 轮，减速比 1:2；前部中心为 Ø50 万向轮。</div>
+        <div class="note warn"><b>220V：</b>20V 工具电池从逆变器顶部 DC 输入；逆变器输出 220V 给 Mac mini 和底板下的 12V 5A 电源。AC 沿后缘与外缘走，避开电子盒和运动部件。</div>
         <div class="note"><b>低压：</b>12V 先过保险座，再分给两台 TB6600；另经 12V→5V 模块供 PUL+/DIR+/ENA+ 共阳端。动力、信号单点星形接地，USB-C 连 Mac mini。</div>
       </div>
     </div>

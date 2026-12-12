@@ -11,8 +11,10 @@ import {
   FOOTPRINTS,
   HOLES,
   MOTOR,
+  PSU,
   RIDE_HEIGHT,
   SIDE_PLATE,
+  UNDER_DECK,
   WEIGHT_TARGET,
   beltCenterDistance,
   beltPitchLength,
@@ -40,17 +42,18 @@ function close(actual, expected, tolerance) {
 }
 
 console.log('— mechanical dimensions');
-check('400 x 300 mm base is 15 mm thick', BASE.width === 400 && BASE.depth === 300 && BASE.thickness === 15);
+check('300 x 400 mm portrait base is 15 mm thick', BASE.width === 300 && BASE.depth === 400 && BASE.thickness === 15);
 check('measured 63 mm underside plus 15 mm shim reaches the 78 mm target', RIDE_HEIGHT.measuredUndersideY + RIDE_HEIGHT.shim === RIDE_HEIGHT.targetUndersideY && BASE.undersideY === RIDE_HEIGHT.targetUndersideY);
 check('caster overall height matches the raised deck underside', CASTER.overallHeight === BASE.undersideY);
 check('side plate reaches the deck underside', SIDE_PLATE.topY === BASE.undersideY && close(SIDE_PLATE.height, SIDE_PLATE.topY - SIDE_PLATE.bottomY, 0.01));
 check('motor stack keeps at least 20 mm deck clearance', motorDeckClearance() >= MOTOR.minDeckClearance, `${motorDeckClearance()} mm`);
-check('two driven wheels share one rear axle line', DRIVE.motors === 2 && DRIVE.wheels === 2 && DRIVE.z === -30);
+check('two driven wheels share one rear axle line', DRIVE.motors === 2 && DRIVE.wheels === 2 && DRIVE.z === -110);
 check('drive wheel diameter and axle are the requested sizes', DRIVE.wheelDiameter === 85 && DRIVE.axleDiameter === 6);
-check('one passive caster is centred forward of the drive axle', CASTER.count === 1 && CASTER.x === 0 && CASTER.z === 110);
-check('drive axle to caster distance is 140 mm', DRIVE.z - CASTER.z === -140);
-check('wheel centres stay outside the 400 mm deck', Math.abs(DRIVE.x) - BASE.width / 2 > 0);
+check('one passive caster is centred forward of the drive axle', CASTER.count === 1 && CASTER.x === 0 && CASTER.z === 160);
+check('drive axle to caster distance is the 270 mm wheelbase', DRIVE.z - CASTER.z === -270 && DRIVE.axleToCaster === 270);
+check('wheel centres stay outside the 300 mm deck', Math.abs(DRIVE.x) - BASE.width / 2 > 0);
 check('pulley clears the side plate and wheel hub', DRIVE.pulleyPlaneX - DRIVE.pulleyWidth / 2 >= DRIVE.sidePlateX + DRIVE.sidePlateThickness / 2 + 0.5 && DRIVE.x - DRIVE.wheelWidth / 2 >= DRIVE.pulleyPlaneX + DRIVE.pulleyWidth / 2 + 0.5);
+check('the long axis is the driving direction', BASE.depth > BASE.width && DRIVE.axleToCaster > DRIVE.track * 0.6);
 
 console.log('— belt drive');
 const calculatedCenter = beltCenterDistance(BELT);
@@ -82,6 +85,16 @@ for (const [name, points] of Object.entries(HOLES)) {
   }
 }
 
+const psu = UNDER_DECK.psu;
+check('under-deck PSU stays inside the deck', psu.x - psu.w / 2 >= -halfW && psu.x + psu.w / 2 <= halfW && psu.z - psu.d / 2 >= -halfD && psu.z + psu.d / 2 <= halfD);
+check('under-deck PSU fits below the deck with mounting clearance', PSU.height + 10 <= BASE.undersideY, `${PSU.height} + 10 > ${BASE.undersideY}`);
+const motorFrontZ = DRIVE.z + BELT.nominalCenter + MOTOR.bodyLength / 2;
+check('under-deck PSU clears the motor bodies', psu.z - psu.d / 2 >= motorFrontZ, `${(psu.z - psu.d / 2).toFixed(1)} vs ${motorFrontZ.toFixed(1)}`);
+check('under-deck PSU clears the caster mounting plate', psu.z + psu.d / 2 <= CASTER.z - CASTER.plateDepth / 2, `${(psu.z + psu.d / 2).toFixed(1)} vs ${(CASTER.z - CASTER.plateDepth / 2).toFixed(1)}`);
+for (const hole of [...HOLES.leftBracketFlange, ...HOLES.rightBracketFlange]) {
+  check(`side plate hole ${hole.label} sits within the side plate length`, hole.z >= SIDE_PLATE.centreZ - SIDE_PLATE.length / 2 && hole.z <= SIDE_PLATE.centreZ + SIDE_PLATE.length / 2);
+}
+
 console.log('— weight balance (estimated)');
 const com = centerOfMass();
 const loads = supportLoads(com);
@@ -89,13 +102,14 @@ check('estimated CoM stays within ±40 mm laterally', Math.abs(com.x) <= WEIGHT_
 check('estimated caster load stays between 15% and 35%', loads.caster >= WEIGHT_TARGET.casterLoadMin && loads.caster <= WEIGHT_TARGET.casterLoadMax, `${(loads.caster * 100).toFixed(1)}%`);
 check('estimated left/right rear load delta is at most 10%', Math.abs(loads.left - loads.right) <= WEIGHT_TARGET.maxWheelLoadDelta, `${(loads.left * 100).toFixed(1)} / ${(loads.right * 100).toFixed(1)}`);
 check('estimated CoM stays inside the three-wheel support triangle', loads.caster > 0 && loads.caster < 1 && loads.left > 0 && loads.right > 0);
+check('estimated CoM sits forward of the rear axle', com.z > DRIVE.z, `${com.z.toFixed(1)} vs ${DRIVE.z}`);
 check('motor measured stack matches body plus bracket', MOTOR.measuredStackTopY === MOTOR.bodyHeight + MOTOR.bracketLift);
 
 console.log('— construction drawing');
 const drawing = readFileSync(path.join(ROOT, 'docs/design/power-model/drill-plan.svg'), 'utf8');
 const regenerated = renderDrillPlanSvg();
 check('drill plan is generated from the current dimensions', drawing === regenerated);
-check('drill plan exposes the wheel and caster coordinates', /R225,-30/.test(regenerated) && /C0,110/.test(regenerated));
+check('drill plan exposes the wheel and caster coordinates', /R175,-110/.test(regenerated) && /C0,160/.test(regenerated));
 check('drill plan warns against fabrication without a physical check', /physical|实物|试装/.test(regenerated));
 
 if (failed > 0) {
