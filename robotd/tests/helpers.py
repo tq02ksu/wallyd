@@ -104,13 +104,14 @@ class PseudoBoard:
     它不做位移、不报步数，只记录命令；测试可以主动 ``push`` 板侧事件。
     """
 
-    def __init__(self, *, steps_per_m: float = 8000.0) -> None:
+    def __init__(self, *, steps_per_m: float = 8000.0, wheelbase_mm: float = 120.0) -> None:
         import tty
 
         self.master, self._slave = os.openpty()
         tty.setraw(self._slave)
         self.path = os.ttyname(self._slave)
         self.steps_per_m = float(steps_per_m)
+        self.wheelbase_mm = float(wheelbase_mm)
         self.received: list[dict[str, Any]] = []
         self._stop = threading.Event()
         self._write_lock = threading.Lock()
@@ -140,6 +141,7 @@ class PseudoBoard:
                         "fw": "pty-2.0",
                         "proto": PROTO_VERSION,
                         "steps_per_m": self.steps_per_m,
+                        "wheelbase_mm": self.wheelbase_mm,
                     }
                 elif command.get("op") == "move":
                     steps = int(command.get("args", {}).get("left", 0))
@@ -186,6 +188,7 @@ class FakeBoard:
     fail_stop: bool = False
     firmware: str = "sim-2.1"
     steps_per_m: float = 8000.0
+    wheelbase_mm: float = 120.0
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     closed: bool = False
     event_handler: Callable[[str, dict[str, Any]], None] | None = field(default=None, repr=False)
@@ -200,6 +203,7 @@ class FakeBoard:
                 "proto": PROTO_VERSION,
                 "caps": ["move", "stop"],
                 "steps_per_m": self.steps_per_m,
+                "wheelbase_mm": self.wheelbase_mm,
             }
         if op == "move":
             steps = abs(int((args or {}).get("left", 0)))
@@ -273,11 +277,13 @@ class ScriptedBoard:
         self,
         *,
         steps_per_m: float = 8000.0,
+        wheelbase_mm: float | None = 120.0,
         move_error: Exception | None = None,
         write_error: Exception | None = None,
         block_move_reply: bool = False,
     ) -> None:
         self.steps_per_m = float(steps_per_m)
+        self.wheelbase_mm = None if wheelbase_mm is None else float(wheelbase_mm)
         self.move_error = move_error
         self.write_error = write_error
         self.block_move_reply = block_move_reply
@@ -315,7 +321,10 @@ class ScriptedBoard:
         with self._lock:
             self.frames.append((op, dict(args or {})))
         if op == "hello":
-            return {"fw": "scripted-2.0", "proto": PROTO_VERSION, "steps_per_m": self.steps_per_m}
+            data = {"fw": "scripted-2.0", "proto": PROTO_VERSION, "steps_per_m": self.steps_per_m}
+            if self.wheelbase_mm is not None:
+                data["wheelbase_mm"] = self.wheelbase_mm
+            return data
         if op == "move":
             if self.move_error is not None:
                 raise self.move_error

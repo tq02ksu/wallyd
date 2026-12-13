@@ -129,8 +129,8 @@ class App:
         self.board = board
         #: 最近一次设备级失败（串口打开/hello）。进 health，也解释能力为何被拒。
         self.board_error: str | None = None
-        #: 最近一次板侧 hello / boot 回读的标定事实；串口 Motion 用它把米换成板侧步数。
-        #: 复位后 ``boot`` 刷新它；载荷坏时清空，绝不沿用旧值。
+        #: 最近一次板侧 hello / boot 回读的标定事实；串口 Motion 用它把米/角度换成
+        #: 板侧步数。复位后 ``boot`` 刷新它；载荷坏时清空，绝不沿用旧值。
         self._board_calibration: dict[str, Any] | None = None
         #: 当前 Motion 端口：--sim 用 FakeMotion，真机用 SerialMotion；都没有则为 None。
         self._motion_port: MotionEpisodePort | None = None
@@ -158,6 +158,7 @@ class App:
             MotionEnvelope(
                 max_distance_m=config.max_move_distance_m,
                 max_speed_mps=config.max_speed_mps,
+                max_rotate_angle_rad=config.max_rotate_angle_rad,
             )
         )
         self.tasks = TaskExecutive(
@@ -299,6 +300,12 @@ class App:
         return None if calibration is None else calibration["steps_per_m"]
 
     @property
+    def wheelbase_mm(self) -> float | None:
+        """最近一次板侧 ``hello`` / ``boot`` 回读的轴距；无有效标定时为 None。"""
+        calibration = self._board_calibration
+        return None if calibration is None else calibration["wheelbase_mm"]
+
+    @property
     def board_calibration(self) -> dict[str, Any] | None:
         """板侧标定缓存的只读快照（诊断用，不代表公开标定成功）。"""
         return None if self._board_calibration is None else dict(self._board_calibration)
@@ -337,15 +344,14 @@ class App:
         由这里构造 ``SimBoard``；测试可以注入自己的替身。
 
         板侧主动上报（复位/断链）→ 经 ``on_event`` → Safety 编排/内核 ``emit()``，
-        **不让板侧直接改状态**：状态只有内核一个写入点。
+        **不让板侧直接改状态**：状态只有内核一个写入点。仿真板与真机走同一个
+        ``boot`` → ``device.reset`` / 标定刷新入口。
         """
         if board is None:
             from .device.sim import SimBoard
 
             board = SimBoard()
         self.board = board
-        # 板侧事实统一从 ``_board_event`` 进 host：仿真板也要覆盖与真机相同的
-        # ``boot`` → ``device.reset`` / 标定刷新路径，而不是替 host 直接发公开事件。
         if hasattr(board, "set_event_handler"):
             board.set_event_handler(self._board_event)  # type: ignore[attr-defined]
         elif hasattr(board, "_on_event"):
@@ -392,6 +398,7 @@ class App:
         self.serial_motion = SerialMotion(
             board,
             steps_per_m=lambda: self.steps_per_m,
+            wheelbase_mm=lambda: self.wheelbase_mm,
             heartbeat_hz=self.config.heartbeat_hz,
             board_reply_timeout_ms=self.config.board_reply_timeout_ms,
             emit=self.kernel.emit,
@@ -444,6 +451,10 @@ class App:
         这里只翻译 ``boot`` 这一个线协议事实，不建立 board→public 映射层，也不把
         ``boot`` 原名塞进公开事件流。标定缓存随载荷刷新；载荷缺失/非法时清空缓存
         并留 warning，位姿仍按复位作废——USB-CDC 复位不会重跑 ``hello``，旧值是错的。
+
+        板复位必须**结束旧动作**（persona 架构 §9.2，``device.reset`` 契约 notes）：
+        复位清掉了板侧步数，旧动作不会再有可信的 ``motion.done``；不收尾就会永远
+        ``running``、一直占着 ``base_motion``，还把心跳继续发给一块刚重启的板子。
         """
         calibration, problem = _parse_board_calibration(payload)
         if calibration is None:
@@ -467,6 +478,7 @@ class App:
         if isinstance(firmware, str) and firmware:
             reset["firmware"] = firmware
         self.safety.handle_board_event("device.reset", reset)
+        self.tasks.interrupt_motion_tasks(reason="board_reset")
 
     def _start_board_link(self) -> None:
         """建立板侧链路。

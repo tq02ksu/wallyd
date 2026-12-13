@@ -25,7 +25,7 @@ from ..core.state import RobotStateStore
 from ..core.types import ActionEpisode, Exclusivity, RobotTask, TaskError, TaskResult, TaskState
 from ..interfaces.ports import BoardPort, Clock, MotionEpisodePort, SystemAnnouncer
 from ..motion.arbiter import ResourceArbiter
-from ..motion.guard import MotionStartGate, MoveDistanceIntent, RuntimeGuard
+from ..motion.guard import MotionStartGate, MoveDistanceIntent, RotateIntent, RuntimeGuard
 
 log = logging.getLogger("robotd.task")
 
@@ -344,16 +344,77 @@ class TaskExecutive:
             self._start_gates[task.task_id] = gate
 
         # 锁外启动：设备写入阻塞不会占住任务锁，取消/安全停止因此不会被饿死。
+        return self._launch_motion(
+            task,
+            gate,
+            lambda active_gate: motion.start(
+                task_id=task.task_id,
+                episode_id=task.episode_id,
+                action="move_distance",
+                distance_m=signature["distance_m"],
+                speed_mps=signature["speed_mps"],
+                start_gate=active_gate,
+            ),
+        )
+
+    def submit_rotate(self, angle_rad: float) -> RobotTask:
+        """Typed rotate：受理即建 RobotTask + ActionEpisode(action=rotate)。
+
+        ``angle_rad`` 有符号：正=左转（theta 逆时针为正），负=右转。旋转走与
+        ``move_distance`` 相同的 Guard / ``base_motion`` 仲裁 / gate / 终态分账；
+        它没有公开 HTTP 形态，只由 robotd 本地语音动作面产生。板侧 ``rotate`` op
+        的步数换算在 Motion 端口内完成；真实转动方向与到位仍归真机验收（#113）。
+        """
+        with self._lock:
+            if self._safety_stop_depth:
+                raise RobotdError(
+                    ErrorCode.STATE,
+                    "安全停止进行中，暂不受理新的运动任务",
+                    {"safety_stop": True},
+                )
+            intent = RotateIntent(angle_rad=float(angle_rad))
+            self._guard.check_intent(intent)
+            motion = self._motion_port()
+            if motion is None:
+                reason = self._device_error()
+                details: dict[str, Any] = {"capability": "task.submit", "action": "rotate"}
+                if reason:
+                    details["device_error"] = reason
+                raise RobotdError(
+                    ErrorCode.UNAVAILABLE,
+                    "rotate 没有可用的 Motion 适配"
+                    + (f"：{reason}" if reason else "（仅 --sim 有 fake Motion）"),
+                    details,
+                )
+            # 链路/设备/换算校验都在建任务之前；失败时零任务、零帧。
+            self._kernel.read(self._guard.check_execution)
+            validate = getattr(motion, "validate_rotate", None)
+            if callable(validate):
+                validate(angle_rad=intent.angle_rad)
+            task = self.submit("task_submit", Exclusivity.MOTION, action="rotate")
+            gate = self._guard.issue_start_gate(task, is_live=self._live_predicate(task.task_id))
+            self._start_gates[task.task_id] = gate
+        return self._launch_motion(
+            task,
+            gate,
+            lambda active_gate: motion.start_rotate(
+                task_id=task.task_id,
+                episode_id=task.episode_id,
+                angle_rad=intent.angle_rad,
+                start_gate=active_gate,
+            ),
+        )
+
+    def _launch_motion(
+        self,
+        task: RobotTask,
+        gate: MotionStartGate,
+        start: Callable[[MotionStartGate], None],
+    ) -> RobotTask:
+        """在任务锁外启动一次已受理的运动；设备失败落明确终态。"""
         if not gate.revoked:
             try:
-                motion.start(
-                    task_id=task.task_id,
-                    episode_id=task.episode_id,
-                    action="move_distance",
-                    distance_m=signature["distance_m"],
-                    speed_mps=signature["speed_mps"],
-                    start_gate=gate,
-                )
+                start(gate)
             except Exception as exc:  # noqa: BLE001 - 设备启动失败必须落明确终态
                 current = self.get(task.task_id)
                 if current.terminal:
@@ -720,6 +781,32 @@ class TaskExecutive:
         return task
 
     # ------------------------------------------------------------ 终态
+    def interrupt_motion_tasks(self, *, reason: str) -> list[RobotTask]:
+        """把未终结（running / paused）的运动任务成批按 ``interrupted`` 收尾。
+
+        用于设备事实让动作失去继续资格的场景（例如板复位：板侧步数已清零，
+        旧动作不会再有可信的 ``motion.done``）。每个任务都走 :meth:`finish`
+        的同一次提交收尾——终态、``ActionEpisode``、``base_motion`` 释放与心跳
+        撤销都是既有语义，这里只决定「哪些任务该收尾」。
+        """
+        task_ids = self._kernel.read(
+            lambda state: [
+                task.task_id
+                for task in state.tasks.values()
+                if task.exclusivity is Exclusivity.MOTION and not task.terminal
+            ]
+        )
+        finished: list[RobotTask] = []
+        for task_id in task_ids:
+            try:
+                # 暂停中的任务也有到期定时器：终结它就不该再等一次 pause_timeout。
+                self.clear_pause_timer(task_id)
+                finished.append(self.finish(task_id, TaskState.CANCELLED, reason=reason))
+            except RobotdError as exc:
+                # 并发终态（同一时刻的 stop/取消）已经收尾过：不再动，但留痕。
+                log.warning("按 %s 收尾任务 %s 失败：%s", reason, task_id, exc)
+        return finished
+
     def finish(
         self,
         task_id: str,

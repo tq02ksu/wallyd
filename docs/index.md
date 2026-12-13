@@ -52,6 +52,7 @@
 - [GH-57 结构化停止原因](design/GH-57.md) - `safety.stop_requested.cause` 必填枚举、`unknown/device_lost` 与 `confirmed/watchdog_timeout` 语义、agentd `blocking_reason` 归属与播报
 - [GH-63 person.* 事件族与可选 speaker_id](design/GH-63.md) - `person.appeared/moved/lost` 观测事实、`person.moved` 契约内 5Hz 上限、`speech.utterance_heard.speaker_id` 可选且未实现时省略
 - [GH-68 说话人↔track 绑定与 follow 接缝](design/GH-68.md) - 桥接 person.* 事实、有界且落库的绑定表（confidence/source/TTL）、失效 track 拒绝与低置信度/多人澄清
+- [GH-114 robotd 语音最小底盘动作面](design/GH-114.md) - 数据驱动的 typed 动作语法、typed rotate 任务与板侧 `rotate` 映射、清楚但非法与含糊缺参的拒绝/澄清边界
 - [模型选型](model-selection.md) - LLM / TTS / ASR 选型（苹果生态优先，2026-09-17 口径）
 - [产品定位与套件化约束](product-positioning.md) - 平台而非成品、套件化销售的口述决策
 - [可行性评估与技术风险清单](risk-assessment.md) - R1–R7 风险项与验证顺序
@@ -60,7 +61,8 @@
 
 - [硬件选型与采购方案](hardware-selection.md) - 候选器件、参考价与下单前核实要点
 - [电气系统架构](electrical-architecture.md) - 分层、功率树、电源域与 I/O 规划
-- [电源架构](power-architecture.md) - 12V 稳定电源 + 逆变器的取舍
+- [电源架构](power-architecture.md) - 20V 工具电池 + 工具逆变器，220V 供 Mac mini 与 12V 5A 底盘电源
+- [供电、轮系与装配布局施工预览](design/power-model/README.md) - 300×400 mm 纵向木底板、轴距 270 / 轮距 350、后驱双轮 + 前万向轮、同步带、电池居中、12V 电源底板下、双 TB6600、施工孔位、离地间隙与重量平衡的交互预览
 - [步进驱动接线与供电](stepper-wiring.md) - ESP32-S3 + TB6600 的接线与两态制
 - [接线端子与防呆规划](wiring-connectors.md) - 测试期与扩展期的端子规划
 

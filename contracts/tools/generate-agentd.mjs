@@ -87,6 +87,9 @@ for (const ep of endpoints) {
 // ---------------------------------------------------------------- 事件登记表校验
 if (typeof events.version !== 'number') problems.push('events.json: 缺 version');
 const banned = new Set(events.envelope?.forbidden_payload_keys ?? []);
+// 派生变量的唯一目录：事件只能使用这里登记过的名字，必须在本事件上再显式声明。
+// 共享白名单（旧实现）会让新增事件在没人注意时拿到 route_label 之类的名字——那等于没有门禁。
+const derivedCatalog = events.template_context?.derived ?? {};
 const seenTypes = new Set();
 for (const ev of events.events ?? []) {
   if (!ev.type) {
@@ -147,16 +150,64 @@ for (const ev of events.events ?? []) {
     }
   }
 
-  // 模板占位符必须能在 payload 里找到来源（或属于公认的上下文键）
-  const contextKeys = new Set([
-    'run_id', 'session_id', 'approval_id', 'event_id', 'cursor',
-    'route_label', 'outcome_label', 'state_label', 'decision_label', 'action_label',
-  ]);
-  const placeholders = [...`${ev.title} ${ev.summary} ${ev.impact ?? ''} ${ev.advice ?? ''}`
-    .matchAll(/\{([a-z0-9_]+)\}/g)].map((m) => m[1]);
-  for (const ph of new Set(placeholders)) {
-    if (!(ph in ev.payload) && !contextKeys.has(ph)) {
-      problems.push(`events.json: ${ev.type} 模板占位符 {${ph}} 没有对应的 payload 字段或上下文键`);
+  // GH-67：模板占位符必须是本事件 payload 的字段，或本事件显式声明的派生变量；
+  // 引用可选字段时必须声明例外，否则渲染出来是空句子。
+  const derived = Array.isArray(ev.derived_fields) ? ev.derived_fields : [];
+  if (ev.derived_fields !== undefined && (!Array.isArray(ev.derived_fields) || derived.some((name) => typeof name !== 'string' || !name))) {
+    problems.push(`events.json: ${ev.type}.derived_fields 必须是非空字符串数组`);
+  }
+  for (const name of new Set(derived)) {
+    if (!(name in derivedCatalog)) {
+      problems.push(`events.json: ${ev.type} 声明了派生变量 {${name}}，但 template_context.derived 没有登记它的来源`);
+    }
+    if (name in ev.payload) {
+      problems.push(`events.json: ${ev.type} 的派生变量 {${name}} 与 payload 字段同名（运行时会被派生值遮蔽）`);
+    }
+  }
+
+  const optionalTemplate = ev.optional_template_fields ?? {};
+  if (!optionalTemplate || typeof optionalTemplate !== 'object' || Array.isArray(optionalTemplate)) {
+    problems.push(`events.json: ${ev.type}.optional_template_fields 必须是对象 {字段: 原因}`);
+  }
+  for (const [name, why] of Object.entries(optionalTemplate)) {
+    if (!(name in ev.payload)) {
+      problems.push(`events.json: ${ev.type}.optional_template_fields 的 ${name} 不是 payload 字段`);
+    }
+    if (ev.payload[name]?.required === true) {
+      problems.push(`events.json: ${ev.type}.optional_template_fields 的 ${name} 已是必填字段，不需要例外`);
+    }
+    if (typeof why !== 'string' || !why.trim()) {
+      problems.push(`events.json: ${ev.type}.optional_template_fields.${name} 必须写明豁免原因`);
+    }
+  }
+
+  const usedInTemplate = new Map();
+  for (const field of ['title', 'summary', 'impact', 'advice']) {
+    if (typeof ev[field] !== 'string') continue;
+    for (const m of ev[field].matchAll(/\{([a-z0-9_]+)\}/g)) {
+      if (!usedInTemplate.has(m[1])) usedInTemplate.set(m[1], new Set());
+      usedInTemplate.get(m[1]).add(field);
+    }
+  }
+  for (const [ph, fields] of usedInTemplate) {
+    if (!(ph in ev.payload) && !derived.includes(ph)) {
+      problems.push(
+        `events.json: ${ev.type} 模板占位符 {${ph}}（${[...fields].join('/')}）没有对应的 payload 字段或该事件声明的 derived_fields`,
+      );
+    } else if (ph in ev.payload && ev.payload[ph]?.required !== true && !(ph in optionalTemplate)) {
+      problems.push(
+        `events.json: ${ev.type} 模板占位符 {${ph}}（${[...fields].join('/')}）引用了可选字段却没有在 optional_template_fields 声明例外`,
+      );
+    }
+  }
+  for (const name of Object.keys(optionalTemplate)) {
+    if (!usedInTemplate.has(name)) {
+      problems.push(`events.json: ${ev.type}.optional_template_fields.${name} 未被任何模板使用（悬空例外）`);
+    }
+  }
+  for (const name of new Set(derived)) {
+    if (!usedInTemplate.has(name)) {
+      problems.push(`events.json: ${ev.type}.derived_fields 里的 ${name} 未被任何模板使用（悬空声明）`);
     }
   }
 }
@@ -189,6 +240,9 @@ const eventIndex = {
     required_fields: Object.entries(e.payload ?? {})
       .filter(([, d]) => d?.required)
       .map(([k]) => k),
+    // GH-67：模板变量的来源与例外必须随生成物走，运行时/测试都不必回头猜。
+    derived_fields: e.derived_fields ?? [],
+    optional_template_fields: e.optional_template_fields ?? {},
     // 字段级契约与频率上限一并进生成物：运行时只读生成物，不回头解析契约源。
     payload_spec: e.payload ?? null,
     rate_limit: e.rate_limit ?? null,

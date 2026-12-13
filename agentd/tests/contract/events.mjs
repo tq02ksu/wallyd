@@ -17,7 +17,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GEN = path.resolve(HERE, '..', '..', 'contracts', 'generated');
 
 let failed = 0;
+let checkCount = 0;
 function check(name, cond, extra) {
+  checkCount += 1;
   if (cond) console.log(`  ok   ${name}`);
   else {
     failed += 1;
@@ -222,6 +224,85 @@ try {
   check('route.clarify summary 用 question', clarify.summary.includes('{question}'));
   check('route.clarify 的 reason 是可选的结构化原因', !clarify.required_fields.includes('reason'));
 
+  // ------------------------------------------------------------ 7. 模板变量 == payload 字段（GH-67）
+  // 事故：GH-63 把 route.clarify 的模板和 events.mjs 里它的 3 条断言一起退回，
+  // 六条 CI lane 全绿——因为当时只对 16 个事件写了「名单式」断言，删断言也不会红。
+  // 这里改成规则化门禁：对每一条已登记事件检查
+  //   (a) 模板里的每个 {name} 必须来自 payload 字段或该事件显式声明的 derived_fields；
+  //   (b) 引用的 payload 字段必须 required:true，或在该事件显式声明为可选例外。
+  // 只锁结构（变量名/必填性），不锁文案：改措辞不会红，改变量来源会红。
+  // 读契约源而不是只读生成物：改坏 events.json 本身也要立刻变红，不用等重新生成。
+  console.log('— 事件模板变量（payload 字段 ∪ 显式派生变量）');
+  const derivedCatalog = aEventsSource.template_context?.derived ?? {};
+  const templateFields = ['title', 'summary', 'advice', 'impact'];
+  const sourceProblems = [];
+  const requiredProblems = [];
+  const declarationProblems = [];
+  let templatedSummaries = 0;
+  let summaryVars = 0;
+  for (const ev of aEventsSource.events ?? []) {
+    const payload = ev.payload ?? {};
+    const derived = Array.isArray(ev.derived_fields) ? ev.derived_fields : [];
+    const optional = ev.optional_template_fields ?? {};
+    const used = new Map();
+    for (const field of templateFields) {
+      const text = ev[field];
+      if (typeof text !== 'string') continue;
+      for (const m of text.matchAll(/\{([a-z0-9_]+)\}/g)) {
+        if (!used.has(m[1])) used.set(m[1], new Set());
+        used.get(m[1]).add(field);
+      }
+    }
+    for (const [v, fields] of used) {
+      const where = [...fields].join('/');
+      if (!(v in payload) && !derived.includes(v)) {
+        sourceProblems.push(`${ev.type}.${where} {${v}} 不在 payload，也不是该事件声明的 derived_fields`);
+      }
+      if (v in payload && payload[v]?.required !== true && !(v in optional)) {
+        requiredProblems.push(
+          `${ev.type}.${where} {${v}} 是可选字段（会渲染成空），需要 optional_template_fields 显式声明`,
+        );
+      }
+    }
+    for (const name of derived) {
+      if (!(name in derivedCatalog)) {
+        declarationProblems.push(`${ev.type}.derived_fields ${name} 未在 template_context.derived 登记`);
+      }
+      if (name in payload) declarationProblems.push(`${ev.type}.derived_fields ${name} 与 payload 字段同名`);
+      if (!used.has(name)) declarationProblems.push(`${ev.type}.derived_fields ${name} 未被任何模板使用`);
+    }
+    for (const name of Object.keys(optional)) {
+      if (!(name in payload)) declarationProblems.push(`${ev.type}.optional_template_fields ${name} 不是 payload 字段`);
+      if (!used.has(name)) declarationProblems.push(`${ev.type}.optional_template_fields ${name} 未被任何模板使用`);
+    }
+    const summaryUsed = [...used.entries()]
+      .filter(([, fields]) => fields.has('summary'))
+      .map(([v]) => v)
+      .sort();
+    if (summaryUsed.length) {
+      templatedSummaries += 1;
+      summaryVars += summaryUsed.length;
+      const origin = (v) => (v in payload ? `payload.${v}` : `derived.${v}`);
+      console.log(`  · ${ev.type}: ${summaryUsed.map((v) => `{${v}} → ${origin(v)}`).join(', ')}`);
+    }
+  }
+  console.log(`  共 ${templatedSummaries} 条 summary 含模板变量（${summaryVars} 个变量），逐条检查来源与必填性`);
+  check(
+    'summary/title/advice/impact 的模板变量都有来源（payload 字段或该事件的 derived_fields）',
+    sourceProblems.length === 0,
+    sourceProblems.join('；'),
+  );
+  check(
+    '模板变量都是必填字段，或已在该事件显式声明为可选例外',
+    requiredProblems.length === 0,
+    requiredProblems.join('；'),
+  );
+  check(
+    'derived_fields / optional_template_fields 声明与模板实际使用一致',
+    declarationProblems.length === 0,
+    declarationProblems.join('；'),
+  );
+
   // GH-88：agentd 只接收 robotd 判定为复杂的 cognitive.request。
   const { NODE_EVENT_TYPES } = await import('../../src/agentd/robotd-events.ts');
   check('agentd 订阅 cognitive.request', NODE_EVENT_TYPES.includes('cognitive.request'));
@@ -239,6 +320,14 @@ try {
 } finally {
   await runtime.close();
 }
+
+// ---------------------------------------------------------------- 8. 断言数量下限（GH-67）
+// 本文件在本条改动之前（main 8720355）实际执行 41 条 check；
+// 本条新增 3 条通用模板门禁，所以下限取 45（含本行自身）。
+// 下限取「改动完成后的当前总数」而不是改动前的 41：若取 41，删掉新增的 3 条里任意一条
+// 总数仍是 41~44，门禁照绿——那正是 GH-63「契约和测试一起退」的形态。
+// check() 的参数先求值、再在函数体内自增计数，所以这里 +1 表示「含本行自身」。
+check('events.mjs 的 check 数量不少于基线', checkCount + 1 >= 45, `实际 ${checkCount + 1}`);
 
 console.log('');
 if (failed > 0) {

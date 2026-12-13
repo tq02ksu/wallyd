@@ -23,10 +23,12 @@ from ..core.types import DeviceStatus, RobotTask
 
 __all__ = [
     "DEFAULT_MAX_MOVE_DISTANCE_M",
+    "DEFAULT_MAX_ROTATE_ANGLE_RAD",
     "DEFAULT_MAX_SPEED_MPS",
     "MotionEnvelope",
     "MotionStartGate",
     "MoveDistanceIntent",
+    "RotateIntent",
     "RuntimeGuard",
 ]
 
@@ -34,9 +36,13 @@ __all__ = [
 #: 在拿到一手依据前不写入 ``contracts/openapi.yaml``（GH-85 D1）。
 DEFAULT_MAX_MOVE_DISTANCE_M = 1.0
 DEFAULT_MAX_SPEED_MPS = 0.5
+#: 旋转的软件理智上限（弧度），不是硬件能力声明。±π 覆盖常见的 90°/180° 转向，
+#: 同时拒绝「转一圈」这类需要先冻结物理约定才能执行的多义指令（GH-114）。
+DEFAULT_MAX_ROTATE_ANGLE_RAD = math.pi
 
 _DISTANCE_UNIT = "m"
 _SPEED_UNIT = "m/s"
+_ANGLE_UNIT = "rad"
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,7 @@ class MotionEnvelope:
 
     max_distance_m: float = DEFAULT_MAX_MOVE_DISTANCE_M
     max_speed_mps: float = DEFAULT_MAX_SPEED_MPS
+    max_rotate_angle_rad: float = DEFAULT_MAX_ROTATE_ANGLE_RAD
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,18 @@ class MoveDistanceIntent:
     speed_mps: float | None = None
     distance_unit: str = _DISTANCE_UNIT
     speed_unit: str = _SPEED_UNIT
+
+
+@dataclass(frozen=True)
+class RotateIntent:
+    """原地旋转意图：有符号弧度，正=左转（逆时针），负=右转（顺时针）。
+
+    与 :class:`robotd.core.types.Pose` 的坐标系一致（theta 逆时针为正）。板侧
+    ``rotate`` op 的参数是带符号步数，方向换算在 Device Adapter 内完成。
+    """
+
+    angle_rad: float
+    angle_unit: str = _ANGLE_UNIT
 
 
 class MotionStartGate:
@@ -112,8 +131,14 @@ class RuntimeGuard:
     def envelope(self) -> MotionEnvelope:
         return self._envelope
 
-    def check_intent(self, intent: MoveDistanceIntent) -> None:
+    def check_intent(self, intent: MoveDistanceIntent | RotateIntent) -> None:
         """参数与单位检查；失败不触碰任何状态，也不产生运动帧。"""
+        if isinstance(intent, RotateIntent):
+            self._check_rotate(intent)
+            return
+        self._check_move(intent)
+
+    def _check_move(self, intent: MoveDistanceIntent) -> None:
         if intent.distance_unit != _DISTANCE_UNIT:
             raise RobotdError(
                 ErrorCode.VALIDATION,
@@ -163,6 +188,32 @@ class RuntimeGuard:
                     "field": "speed_mps",
                     "unit": _SPEED_UNIT,
                     "max_speed_mps": self._envelope.max_speed_mps,
+                },
+            )
+
+    def _check_rotate(self, intent: RotateIntent) -> None:
+        if intent.angle_unit != _ANGLE_UNIT:
+            raise RobotdError(
+                ErrorCode.VALIDATION,
+                f"angle_rad 的单位必须是 {_ANGLE_UNIT}（弧度）",
+                {"field": "angle_rad", "unit": _ANGLE_UNIT},
+            )
+
+        angle = _finite(intent.angle_rad, "angle_rad")
+        if angle == 0.0:
+            raise RobotdError(
+                ErrorCode.VALIDATION,
+                "angle_rad 必须不为 0（正=左转，负=右转）",
+                {"field": "angle_rad", "unit": _ANGLE_UNIT, "nonzero": True},
+            )
+        if abs(angle) > self._envelope.max_rotate_angle_rad:
+            raise RobotdError(
+                ErrorCode.VALIDATION,
+                "angle_rad 超出执行包线",
+                {
+                    "field": "angle_rad",
+                    "unit": _ANGLE_UNIT,
+                    "max_abs_angle_rad": self._envelope.max_rotate_angle_rad,
                 },
             )
 

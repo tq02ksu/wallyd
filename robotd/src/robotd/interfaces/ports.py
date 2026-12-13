@@ -77,6 +77,10 @@ class MotionEpisodePort(Protocol):
 
     ``validate_move`` 在受理前做设备侧换算校验（例如 ``steps_per_m`` 缺失或
     ``distance_m`` 小于一步），因此非法意图不会创建任务、也不会写帧。
+
+    GH-114 起同一端口也有 typed rotate 形态：``validate_rotate`` 校验角度的设备
+    换算（``wheelbase_mm`` / ``steps_per_m``），``start_rotate`` 下发板侧
+    ``rotate`` op。两者都不表示物理到位。
     """
 
     kind: str
@@ -91,6 +95,17 @@ class MotionEpisodePort(Protocol):
         action: str,
         distance_m: float,
         speed_mps: float | None = None,
+        start_gate: "MotionStartGatePort | None" = None,
+    ) -> None: ...
+
+    def validate_rotate(self, *, angle_rad: float) -> None: ...
+
+    def start_rotate(
+        self,
+        *,
+        task_id: str,
+        episode_id: str,
+        angle_rad: float,
         start_gate: "MotionStartGatePort | None" = None,
     ) -> None: ...
 

@@ -21,5 +21,8 @@ printf '[static] docs links, index registration, frontmatter and status baseline
 node scripts/ci/check-docs.mjs
 node scripts/ci/check-docs.test.mjs
 
+printf '[static] power/assembly model geometry and drawing parity\n'
+npm run power-model:test --silent
+
 printf '[static] approval-parameter contract guards\n'
 npm run contract:test --silent

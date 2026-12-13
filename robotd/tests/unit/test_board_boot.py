@@ -8,17 +8,20 @@
 - ``pose.valid`` 一直为 true，里程不归零；
 - ``steps_per_m`` 仍是复位前 ``hello`` 的旧值，换算错误且没有提示。
 
-本文件守四条：
+本文件守五条：
 
 1. ``boot`` 由 host 模块构造**已登记**的 ``device.reset``：pose 失效、里程归零；
 2. 标定缓存随 ``boot`` 刷新，换算用新值（不是旧值、不是翻倍值）；
 3. ``boot`` 载荷缺失/非法时清空缓存并留 warning，位姿仍失效，后续运动明确拒绝；
-4. 不新增登记事件、不把 ``boot`` 原名塞进公开事件流，仿真板也只推板侧事实。
+4. 复位时在跑的运动任务以 ``interrupted``（``board_reset``）收尾：``base_motion``
+   释放、心跳停止，随后新的 ``move_distance`` 能受理并真的下发帧；
+5. 不新增登记事件、不把 ``boot`` 原名塞进公开事件流，仿真板也只推板侧事实。
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 import pytest
 
@@ -26,7 +29,7 @@ from robotd.app import App
 from robotd.config import Config
 from robotd.core.errors import ErrorCode, RobotdError
 from robotd.core.event_registry import load_event_registry
-from robotd.core.types import Pose
+from robotd.core.types import Pose, TaskState
 from robotd.device.sim import SimBoard
 from tests.helpers import FakeBoard, FakeClock
 
@@ -107,12 +110,14 @@ def test_boot_does_not_publish_board_private_name_or_fake_success():
     assert not load_event_registry().allows("boot"), "不得新增 boot 登记事件"
 
 
-def test_boot_while_move_is_in_flight_is_not_recorded_as_completion():
-    """板复位不是动作完成：在跑的任务不得被 boot 记成 completed/failed 的假成功。"""
+def test_boot_interrupts_in_flight_move_and_frees_motion_for_next_task():
+    """板复位结束旧动作：interrupted/board_reset、资源释放、心跳停止、下一次能受理。"""
     board = FakeBoard(steps_per_m=3200.0)
     app = make_serial_app(board)
     task = app.tasks.submit_move_distance(0.3)
+    assert app.kernel.read(lambda st: st.resources.get("base_motion")) == task.task_id
     before = len(app.kernel.recent_events(200))
+    assert any(op == "move" for op, _ in board.calls)
 
     board.push("boot", {"fw": "poc-2.9", "steps_per_m": 3200.0})
 
@@ -120,7 +125,56 @@ def test_boot_while_move_is_in_flight_is_not_recorded_as_completion():
     assert "motion.done" not in published
     assert "task.completed" not in published
     assert "task.failed" not in published
-    assert app.tasks.get(task.task_id).state.value != "completed"
+    cancelled = [event for event in app.kernel.recent_events(200)[before:] if event.type == "task.cancelled"]
+    assert len(cancelled) == 1, published
+    assert cancelled[0].payload["reason"] == "stop"
+
+    finished = app.tasks.get(task.task_id)
+    assert finished.state is TaskState.CANCELLED
+    assert finished.reason == "board_reset"
+    assert finished.result is not None
+    assert finished.result.lifecycle == "interrupted"
+    assert finished.result.goal_achieved is None, "板复位不得把动作记成物理达成"
+
+    episode = app.kernel.read(lambda st: st.episodes.get(task.episode_id))
+    assert episode is not None and not episode.open
+    assert episode.outcome == "interrupted"
+    assert episode.reason == "board_reset"
+
+    assert app.kernel.read(lambda st: "base_motion" not in st.resources), "base_motion 必须释放"
+    assert task.task_id not in app.serial_motion._heartbeats, "旧动作心跳必须停止"
+
+    # 心跳真的停了：5Hz 下等过一个周期，不得再向板子发 velocity。
+    velocity_before = len([1 for op, _ in board.calls if op == "velocity"])
+    time.sleep(0.3)
+    assert len([1 for op, _ in board.calls if op == "velocity"]) == velocity_before
+
+    # 复位后新的 move 必须能被受理并真的下发帧（不得 409/E_BUSY）。
+    moves_before = len([args for op, args in board.calls if op == "move"])
+    next_task = app.tasks.submit_move_distance(0.2)
+    moves = [args for op, args in board.calls if op == "move"]
+    assert len(moves) == moves_before + 1, "新任务必须向板侧下发 move 帧"
+    assert moves[-1]["left"] == 640
+    assert moves[-1]["right"] == 640
+    assert app.kernel.read(lambda st: st.resources.get("base_motion")) == next_task.task_id
+
+
+def test_boot_interrupts_paused_motion_task_and_releases_base_motion():
+    """暂停中的任务同样占着 base_motion：板复位必须一并收尾，不能留下 409。"""
+    board = FakeBoard(steps_per_m=3200.0)
+    app = make_serial_app(board)
+    task = app.tasks.submit_move_distance(0.3)
+    app.tasks.pause(task.task_id)
+
+    board.push("boot", {"fw": "poc-2.9", "steps_per_m": 3200.0})
+
+    finished = app.tasks.get(task.task_id)
+    assert finished.state is TaskState.CANCELLED
+    assert finished.reason == "board_reset"
+    assert finished.result is not None
+    assert finished.result.lifecycle == "interrupted"
+    assert app.kernel.read(lambda st: "base_motion" not in st.resources)
+    app.tasks.submit_move_distance(0.2)  # 不得 409/E_BUSY
 
 
 @pytest.mark.parametrize(
