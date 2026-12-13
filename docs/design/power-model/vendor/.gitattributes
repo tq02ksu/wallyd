@@ -1,0 +1,4 @@
+# Keep vendored three.js byte-for-byte aligned with its upstream release.
+# Its published source contains a space-before-tab indentation line that Git's
+# default whitespace check flags even though it is not part of WALLY code.
+*.js whitespace=-space-before-tab
