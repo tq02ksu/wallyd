@@ -12,7 +12,7 @@
 纪律：
 
 - 仿真板只在 ``--sim`` 下装配；真机模式没有板侧就保持 ``starting``（不假握手）。
-- ``fail_mode`` 用于故障注入测试：``reset`` 模拟板复位（触发 ``device.reset``），
+- ``fail_mode`` 用于故障注入测试：``reset`` 模拟板复位（推板侧 ``boot`` 事实），
   ``lost`` 模拟串口断开。两者都必须让上层看到明确状态，而不是静默继续。
 """
 
@@ -62,11 +62,18 @@ class SimBoard:
         *,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         ack_delay_ms: float = 0.0,
+        steps_per_m: float = 8000.0,
+        wheelbase_mm: float = 120.0,
+        calib_source: str = "default",
     ) -> None:
         self._lock = threading.Lock()
         self.state = SimBoardState(enabled=True)
         self._on_event = on_event
         self._ack_delay_ms = ack_delay_ms
+        #: 与固件默认值同形：hello / boot 都回读这组单位换算事实。
+        self.steps_per_m = float(steps_per_m)
+        self.wheelbase_mm = float(wheelbase_mm)
+        self.calib_source = calib_source
         self._closed = False
 
     # ------------------------------------------------------------ BoardPort
@@ -83,7 +90,14 @@ class SimBoard:
             self.state.ops.append(op)
 
             if op == "hello":
-                return {"fw": "sim-0.1.0", "proto": PROTO_VERSION, "enabled": self.state.enabled}
+                return {
+                    "fw": "sim-0.1.0",
+                    "proto": PROTO_VERSION,
+                    "enabled": self.state.enabled,
+                    "steps_per_m": self.steps_per_m,
+                    "wheelbase_mm": self.wheelbase_mm,
+                    "calib_source": self.calib_source,
+                }
             if op == "ping":
                 return {"pong": True}
             if op == "steps":
@@ -126,15 +140,25 @@ class SimBoard:
             self.state.fault = SimFault.NONE
 
     def sim_reset(self) -> None:
-        """模拟板复位：板侧步数归零，触发 ``device.reset``（pose 必须作废，不自动续跑）。"""
+        """模拟板复位：板侧步数归零，推与固件同形的 ``boot`` 私有事实。
+
+        仿真板只扮演板子：不直接发公开 ``device.reset``，由 host 的 ``boot``
+        处理路径构造公开事件并刷新标定缓存（GH-107）。
+        """
         with self._lock:
             self.state.steps_left = 0
             self.state.steps_right = 0
             fw = "sim-0.1.0"
         if self._on_event:
             self._on_event(
-                "device.reset",
-                {"device": "esp32", "firmware": fw, "pose_valid": False, "odometry_reset": True},
+                "boot",
+                {
+                    "fw": fw,
+                    "drive_motors": True,
+                    "steps_per_m": self.steps_per_m,
+                    "wheelbase_mm": self.wheelbase_mm,
+                    "calib_source": self.calib_source,
+                },
             )
 
     def sim_board_stop(self, reason: str = "watchdog") -> None:

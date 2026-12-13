@@ -27,6 +27,11 @@ KERNEL = SRC / "core" / "kernel.py"
 SIM_BOARD = SRC / "device" / "sim.py"
 CONTRACTS = ROOT / "contracts"
 
+#: 板侧私有事实名（GH-107 / ADR-0020）：不登记公开契约，由 host 模块翻译。
+#: SimBoard 只模仿板子；``boot`` 必须由 ``App._board_event`` 接住并构造
+#: 已登记的 ``device.reset``，而不是让板侧名字冒充公开事件。
+BOARD_PRIVATE_FACTS = {"boot"}
+
 #: 所有会最终把事件交给内核（或转给它）的入口名。
 #: ``_emit`` 是语音运行时注入的写入口；只扫 ``emit`` 会漏掉整个语音面。
 #: ``commit`` 是 Task Executive 的原子提交口（GH-84），它同样是事件发布点。
@@ -267,7 +272,15 @@ def test_board_adapter_event_literals_are_registered():
     assert found, "没有扫到任何板侧事件：检查 SimBoard 的 _on_event 调用"
     registry = load_event_registry()
     unknown = sorted(name for name in found if not registry.allows(name))
-    assert not unknown, f"板侧适配发出了未登记的事件：{unknown}"
+    unexpected = [name for name in unknown if name not in BOARD_PRIVATE_FACTS]
+    assert not unexpected, f"板侧适配发出了未交代的事件：{unexpected}"
+    assert BOARD_PRIVATE_FACTS <= found, "板侧私有事实白名单失效：SimBoard 不再上报它"
+    for private in sorted(BOARD_PRIVATE_FACTS):
+        assert not registry.allows(private), f"板侧私有事实 {private} 不得登记成公开事件"
+        # 私有事实必须仍由 host 翻译：删掉 App 的 boot 分支，这里变红。
+        assert f'event_type == "{private}"' in (SRC / "app.py").read_text(encoding="utf-8"), (
+            f"App._board_event 不再处理板侧私有事实 {private}"
+        )
 
 
 # ---------------------------------------------------------------- 判据 3：_reduce 对照

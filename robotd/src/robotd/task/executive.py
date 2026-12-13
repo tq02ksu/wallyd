@@ -781,6 +781,32 @@ class TaskExecutive:
         return task
 
     # ------------------------------------------------------------ 终态
+    def interrupt_motion_tasks(self, *, reason: str) -> list[RobotTask]:
+        """把未终结（running / paused）的运动任务成批按 ``interrupted`` 收尾。
+
+        用于设备事实让动作失去继续资格的场景（例如板复位：板侧步数已清零，
+        旧动作不会再有可信的 ``motion.done``）。每个任务都走 :meth:`finish`
+        的同一次提交收尾——终态、``ActionEpisode``、``base_motion`` 释放与心跳
+        撤销都是既有语义，这里只决定「哪些任务该收尾」。
+        """
+        task_ids = self._kernel.read(
+            lambda state: [
+                task.task_id
+                for task in state.tasks.values()
+                if task.exclusivity is Exclusivity.MOTION and not task.terminal
+            ]
+        )
+        finished: list[RobotTask] = []
+        for task_id in task_ids:
+            try:
+                # 暂停中的任务也有到期定时器：终结它就不该再等一次 pause_timeout。
+                self.clear_pause_timer(task_id)
+                finished.append(self.finish(task_id, TaskState.CANCELLED, reason=reason))
+            except RobotdError as exc:
+                # 并发终态（同一时刻的 stop/取消）已经收尾过：不再动，但留痕。
+                log.warning("按 %s 收尾任务 %s 失败：%s", reason, task_id, exc)
+        return finished
+
     def finish(
         self,
         task_id: str,

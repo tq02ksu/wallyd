@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from . import PROTO_VERSION, SERVICE_NAME, __version__
 from .capabilities import Registry
@@ -76,6 +76,42 @@ class AppInfo:
     contract_version: int = 1
 
 
+def _parse_board_calibration(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """解析板侧 ``hello`` / ``boot`` 的单位换算字段，返回 ``(缓存, 失败原因)``。
+
+    ``steps_per_m`` 是距离换算的硬前提；``wheelbase_mm`` / ``calib_source`` 可以
+    缺省（窄替身只回 steps），但出现就必须合法。任何不合法都返回 ``None``，让
+    调用方清空缓存——带着旧值继续换算，等于把板子的真实步数说错。
+    """
+    raw_steps = payload.get("steps_per_m")
+    try:
+        steps_per_m = float(raw_steps)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None, f"steps_per_m 缺失或不是数值（{raw_steps!r}）"
+    if not math.isfinite(steps_per_m) or steps_per_m <= 0:
+        return None, f"steps_per_m 必须是有限正数（{raw_steps!r}）"
+
+    wheelbase_mm: float | None = None
+    raw_wheelbase = payload.get("wheelbase_mm")
+    if raw_wheelbase is not None:
+        try:
+            wheelbase_mm = float(raw_wheelbase)
+        except (TypeError, ValueError):
+            return None, f"wheelbase_mm 不是数值（{raw_wheelbase!r}）"
+        if not math.isfinite(wheelbase_mm) or wheelbase_mm <= 0:
+            return None, f"wheelbase_mm 必须是有限正数（{raw_wheelbase!r}）"
+
+    calib_source = payload.get("calib_source")
+    if calib_source is not None and (not isinstance(calib_source, str) or not calib_source):
+        return None, f"calib_source 必须是非空字符串（{calib_source!r}）"
+
+    return {
+        "steps_per_m": steps_per_m,
+        "wheelbase_mm": wheelbase_mm,
+        "calib_source": calib_source,
+    }, None
+
+
 class App:
     """一个 robotd 进程的全部可观测状态都在这里。"""
 
@@ -93,10 +129,9 @@ class App:
         self.board = board
         #: 最近一次设备级失败（串口打开/hello）。进 health，也解释能力为何被拒。
         self.board_error: str | None = None
-        #: 最近一次 hello 回读的 steps_per_m；串口 Motion 用它把米换成板侧步数。
-        self._steps_per_m: float | None = None
-        #: 最近一次 hello 回读的 wheelbase_mm；串口 Motion 用它把角度换成板侧步数。
-        self._wheelbase_mm: float | None = None
+        #: 最近一次板侧 hello / boot 回读的标定事实；串口 Motion 用它把米/角度换成
+        #: 板侧步数。复位后 ``boot`` 刷新它；载荷坏时清空，绝不沿用旧值。
+        self._board_calibration: dict[str, Any] | None = None
         #: 当前 Motion 端口：--sim 用 FakeMotion，真机用 SerialMotion；都没有则为 None。
         self._motion_port: MotionEpisodePort | None = None
         self.serial_motion: SerialMotion | None = None
@@ -260,8 +295,20 @@ class App:
 
     @property
     def steps_per_m(self) -> float | None:
-        """最近一次 ``hello`` 回读的每米步数；未握手或失败时为 None。"""
-        return self._steps_per_m
+        """最近一次板侧 ``hello`` / ``boot`` 回读的每米步数；无有效标定时为 None。"""
+        calibration = self._board_calibration
+        return None if calibration is None else calibration["steps_per_m"]
+
+    @property
+    def wheelbase_mm(self) -> float | None:
+        """最近一次板侧 ``hello`` / ``boot`` 回读的轴距；无有效标定时为 None。"""
+        calibration = self._board_calibration
+        return None if calibration is None else calibration["wheelbase_mm"]
+
+    @property
+    def board_calibration(self) -> dict[str, Any] | None:
+        """板侧标定缓存的只读快照（诊断用，不代表公开标定成功）。"""
+        return None if self._board_calibration is None else dict(self._board_calibration)
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -297,15 +344,18 @@ class App:
         由这里构造 ``SimBoard``；测试可以注入自己的替身。
 
         板侧主动上报（复位/断链）→ 经 ``on_event`` → Safety 编排/内核 ``emit()``，
-        **不让板侧直接改状态**：状态只有内核一个写入点。
+        **不让板侧直接改状态**：状态只有内核一个写入点。仿真板与真机走同一个
+        ``boot`` → ``device.reset`` / 标定刷新入口。
         """
         if board is None:
             from .device.sim import SimBoard
 
             board = SimBoard()
         self.board = board
-        if hasattr(board, "_on_event"):
-            board._on_event = self.safety.handle_board_event
+        if hasattr(board, "set_event_handler"):
+            board.set_event_handler(self._board_event)  # type: ignore[attr-defined]
+        elif hasattr(board, "_on_event"):
+            board._on_event = self._board_event  # type: ignore[attr-defined]
         self._motion_port = self.fake_motion
         log.info("已装配仿真板（--sim）：无硬件，不驱动电机")
 
@@ -347,8 +397,8 @@ class App:
             board._on_event = self._board_event  # type: ignore[attr-defined]
         self.serial_motion = SerialMotion(
             board,
-            steps_per_m=lambda: self._steps_per_m,
-            wheelbase_mm=lambda: self._wheelbase_mm,
+            steps_per_m=lambda: self.steps_per_m,
+            wheelbase_mm=lambda: self.wheelbase_mm,
             heartbeat_hz=self.config.heartbeat_hz,
             board_reply_timeout_ms=self.config.board_reply_timeout_ms,
             emit=self.kernel.emit,
@@ -379,6 +429,9 @@ class App:
     def _board_event(self, event_type: str, payload: dict[str, Any] | None) -> None:
         """板侧上报统一入口：运动事实进 Serial Motion，其余进 Safety 编排。"""
         body = dict(payload or {})
+        if event_type == "boot":
+            self._handle_board_boot(body)
+            return
         if event_type in {"motion.done", "motion.aborted"}:
             motion = self.serial_motion
             if motion is not None and motion.handle_board_event(event_type, body):
@@ -391,6 +444,41 @@ class App:
             log.debug("板侧 %s 未映射到公开契约，已忽略", event_type)
             return
         self.safety.handle_board_event(event_type, body)
+
+    def _handle_board_boot(self, payload: dict[str, Any]) -> None:
+        """板侧 ``boot``（板侧私有事实）→ 按公开契约构造 ``device.reset``。
+
+        这里只翻译 ``boot`` 这一个线协议事实，不建立 board→public 映射层，也不把
+        ``boot`` 原名塞进公开事件流。标定缓存随载荷刷新；载荷缺失/非法时清空缓存
+        并留 warning，位姿仍按复位作废——USB-CDC 复位不会重跑 ``hello``，旧值是错的。
+
+        板复位必须**结束旧动作**（persona 架构 §9.2，``device.reset`` 契约 notes）：
+        复位清掉了板侧步数，旧动作不会再有可信的 ``motion.done``；不收尾就会永远
+        ``running``、一直占着 ``base_motion``，还把心跳继续发给一块刚重启的板子。
+        """
+        calibration, problem = _parse_board_calibration(payload)
+        if calibration is None:
+            self._board_calibration = None
+            log.warning(
+                "板侧 boot 标定载荷缺失或非法（%s）：已清空标定缓存，位姿按复位作废，"
+                "运动换算在重新提供有效 steps_per_m 前不可用",
+                problem,
+            )
+        else:
+            self._board_calibration = calibration
+            log.info(
+                "板侧 boot：标定缓存刷新 steps_per_m=%s wheelbase_mm=%s calib_source=%s",
+                calibration["steps_per_m"],
+                calibration["wheelbase_mm"],
+                calibration["calib_source"],
+            )
+
+        reset: dict[str, Any] = {"device": "esp32", "pose_valid": False, "odometry_reset": True}
+        firmware = payload.get("fw")
+        if isinstance(firmware, str) and firmware:
+            reset["firmware"] = firmware
+        self.safety.handle_board_event("device.reset", reset)
+        self.tasks.interrupt_motion_tasks(reason="board_reset")
 
     def _start_board_link(self) -> None:
         """建立板侧链路。
@@ -421,38 +509,14 @@ class App:
         # 「host 比板新」不是本系统需要存活的状态。
         raw_steps = info.get("steps_per_m") if isinstance(info, dict) else None
         if raw_steps is not None or not self.config.sim:
-            try:
-                steps_per_m = float(raw_steps)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
+            calibration, problem = _parse_board_calibration(info if isinstance(info, dict) else {})
+            if calibration is None:
                 raise RobotdError(
                     ErrorCode.UNAVAILABLE,
-                    "板侧 hello 未提供有效的 steps_per_m，无法把米换算成板侧步数",
+                    f"板侧 hello 未提供有效的 steps_per_m，无法把米换算成板侧步数：{problem}",
                     {"transport": self.config.transport_kind, "field": "steps_per_m"},
                 ) from None
-            if not math.isfinite(steps_per_m) or steps_per_m <= 0:
-                raise RobotdError(
-                    ErrorCode.UNAVAILABLE,
-                    "板侧 hello 的 steps_per_m 必须是有限正数",
-                    {"transport": self.config.transport_kind, "steps_per_m": raw_steps},
-                )
-            self._steps_per_m = steps_per_m
-        raw_wheelbase = info.get("wheelbase_mm") if isinstance(info, dict) else None
-        if raw_wheelbase is not None:
-            try:
-                wheelbase_mm = float(raw_wheelbase)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                raise RobotdError(
-                    ErrorCode.UNAVAILABLE,
-                    "板侧 hello 未提供有效的 wheelbase_mm，无法把角度换算成板侧步数",
-                    {"transport": self.config.transport_kind, "field": "wheelbase_mm"},
-                ) from None
-            if not math.isfinite(wheelbase_mm) or wheelbase_mm <= 0:
-                raise RobotdError(
-                    ErrorCode.UNAVAILABLE,
-                    "板侧 hello 的 wheelbase_mm 必须是有限正数",
-                    {"transport": self.config.transport_kind, "wheelbase_mm": raw_wheelbase},
-                )
-            self._wheelbase_mm = wheelbase_mm
+            self._board_calibration = calibration
         self.state._apply_link(DeviceStatus.READY, firmware)
 
     def attach_audio_bridge(self, app_path: Path, *, locale: str = "zh_CN", aec: bool = False) -> None:
